@@ -1,0 +1,16 @@
+{
+  "name": "gilansim-hazard-alert",
+  "version": "1.0.0",
+  "description": "시각장애인 보행 위험(점자블록 파손, 공사현장 등) 신고 및 접근 알림 앱",
+  "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "4.19.2"
+  }
+}

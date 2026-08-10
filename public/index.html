@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a56db">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="길안심">
+<meta name="description" content="점자블록 파손, 공사현장 등 보행 위험을 신고하고 접근 시 자동으로 알림을 받는 앱">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/css/app.css">
+<title>길안심 - 보행 위험 알림</title>
+</head>
+<body>
+<a class="skip-link" href="#main">본문 바로가기</a>
+
+<div id="toast-region" class="toast-region" aria-live="assertive" role="status"></div>
+
+<div class="app">
+
+  <!-- ============ 상단 상태 바 ============ -->
+  <header class="app-header">
+    <div class="app-header__brand">
+      <span class="app-header__logo" data-icon="cane" aria-hidden="true"></span>
+      <span class="app-header__title">길안심</span>
+    </div>
+    <div class="app-header__status">
+      <span id="conn-dot" class="status-dot" data-state="checking"></span>
+      <span id="conn-label">연결 확인 중</span>
+    </div>
+  </header>
+
+  <main id="main" class="app-main">
+
+    <!-- ============ 화면 1: 홈 (안전 동행) ============ -->
+    <section id="screen-home" class="screen" data-screen="home">
+      <div class="hero-card" id="hero-card" data-mode="idle">
+        <div class="hero-card__ring" id="hero-ring" aria-hidden="true">
+          <svg viewBox="0 0 100 100" class="hero-card__ring-svg">
+            <circle cx="50" cy="50" r="42" class="ring-bg"></circle>
+            <circle cx="50" cy="50" r="42" class="ring-fg" id="ring-fg"></circle>
+          </svg>
+          <div class="hero-card__ring-icon" id="hero-icon" data-icon="compass"></div>
+        </div>
+        <h1 class="hero-card__title" id="hero-title">안전 동행이 꺼져 있어요</h1>
+        <p class="hero-card__desc" id="hero-desc">시작하면 위치를 확인해서 주변 위험을 자동으로 알려드려요.</p>
+        <button id="toggle-guard-btn" class="btn btn--primary btn--full btn--lg" type="button">
+          <span class="btn__icon" data-icon="play"></span> <span id="toggle-guard-label">안전 동행 시작하기</span>
+        </button>
+      </div>
+
+      <div class="mini-stats">
+        <div class="mini-stat">
+          <span class="mini-stat__label">GPS 정확도</span>
+          <strong class="mini-stat__value" id="stat-accuracy">-</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="mini-stat__label">가장 가까운 위험</span>
+          <strong class="mini-stat__value" id="stat-nearest">-</strong>
+        </div>
+      </div>
+
+      <section class="panel" aria-labelledby="bracelet-heading">
+        <div class="panel__head">
+          <h2 id="bracelet-heading" class="panel__title">진동 팔찌 연동</h2>
+          <span id="bracelet-badge" class="badge badge--neutral">연결 안 됨</span>
+        </div>
+        <p class="panel__desc">팔찌를 연결하면 위험 지점 접근 시 진동으로도 알려드려요. 연결하지 않아도 휴대폰 진동·음성으로 안내돼요.</p>
+        <button id="bracelet-btn" class="btn btn--outline btn--full" type="button">팔찌 연결하기</button>
+      </section>
+
+      <section class="panel" aria-labelledby="nearby-heading">
+        <div class="panel__head">
+          <h2 id="nearby-heading" class="panel__title">주변 위험 지점</h2>
+          <button id="refresh-nearby-btn" class="icon-btn" type="button" aria-label="새로고침">
+            <span data-icon="refresh"></span>
+          </button>
+        </div>
+        <p class="panel__desc" id="nearby-summary">안전 동행을 시작하면 표시돼요.</p>
+        <ul id="nearby-list" class="hazard-list">
+          <li class="empty-hint">아직 확인된 위험이 없어요.</li>
+        </ul>
+      </section>
+    </section>
+
+    <!-- ============ 화면 2: 신고하기 ============ -->
+    <section id="screen-report" class="screen" data-screen="report" hidden>
+      <h1 class="screen-title">위험 신고하기</h1>
+      <p class="screen-subtitle">사진과 위치를 등록하면 다른 이용자에게 알림이 전달돼요.</p>
+
+      <form id="report-form" novalidate>
+
+        <section class="panel">
+          <h2 class="panel__title">1. 사진 등록</h2>
+          <div class="photo-frame" id="photo-frame">
+            <img id="photo-preview" class="photo-frame__img" alt="선택한 신고 사진" hidden>
+            <div class="photo-frame__placeholder" id="photo-placeholder">
+              <span class="photo-frame__icon" data-icon="camera" aria-hidden="true"></span>
+              <span>사진을 등록해 주세요</span>
+            </div>
+            <button type="button" class="photo-frame__remove" id="photo-remove-btn" hidden aria-label="사진 삭제">
+              <span data-icon="close"></span>
+            </button>
+          </div>
+
+          <div class="photo-actions">
+            <button type="button" class="btn btn--outline btn--stacked" id="camera-btn">
+              <span class="btn__icon" data-icon="camera"></span>
+              <span>카메라로 촬영</span>
+            </button>
+            <button type="button" class="btn btn--outline btn--stacked" id="gallery-btn">
+              <span class="btn__icon" data-icon="image"></span>
+              <span>앨범에서 선택</span>
+            </button>
+          </div>
+          <input type="file" accept="image/*" capture="environment" id="camera-input" class="visually-hidden-input">
+          <input type="file" accept="image/*" id="gallery-input" class="visually-hidden-input">
+          <p class="field-hint" id="photo-hint">JPG · PNG · WEBP, 최대 8MB (자동으로 용량이 줄어들어요)</p>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel__title">2. 위험 종류</h2>
+          <div class="choice-grid" id="type-choice-grid" role="radiogroup" aria-label="위험 종류 선택">
+            <label class="choice-card">
+              <input type="radio" name="hazardType" value="TACTILE_BLOCK_DAMAGE" checked>
+              <span class="choice-card__icon" data-icon="grid" aria-hidden="true"></span>
+              <span class="choice-card__label">점자블록 파손</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="hazardType" value="CONSTRUCTION">
+              <span class="choice-card__icon" data-icon="cone" aria-hidden="true"></span>
+              <span class="choice-card__label">공사 현장</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="hazardType" value="OBSTACLE">
+              <span class="choice-card__icon" data-icon="box" aria-hidden="true"></span>
+              <span class="choice-card__label">통행 장애물</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="hazardType" value="ROAD_DAMAGE">
+              <span class="choice-card__icon" data-icon="crack" aria-hidden="true"></span>
+              <span class="choice-card__label">보도 파손</span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="hazardType" value="OTHER">
+              <span class="choice-card__icon" data-icon="alert-triangle" aria-hidden="true"></span>
+              <span class="choice-card__label">기타 위험</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel__title">3. 위험도</h2>
+          <div class="segmented" id="danger-segmented" role="radiogroup" aria-label="위험도 선택">
+            <label class="segmented__opt">
+              <input type="radio" name="dangerLevel" value="1">
+              <span>낮음</span>
+            </label>
+            <label class="segmented__opt">
+              <input type="radio" name="dangerLevel" value="2" checked>
+              <span>보통</span>
+            </label>
+            <label class="segmented__opt">
+              <input type="radio" name="dangerLevel" value="3">
+              <span>심각</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel__title">4. 위치 확인</h2>
+          <div class="location-box" id="location-box" data-state="idle">
+            <div class="location-box__text">
+              <strong id="location-title">위치를 아직 확인하지 않았어요</strong>
+              <small id="location-detail">버튼을 눌러 현재 위치를 측정해 주세요.</small>
+            </div>
+            <button type="button" class="btn btn--outline btn--sm" id="locate-btn">위치 측정</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel__title">5. 설명 <span class="optional-tag">선택</span></h2>
+          <textarea id="description-input" class="textarea" maxlength="500"
+            placeholder="예: 점자블록 위에 공사 자재가 쌓여 있어요."></textarea>
+        </section>
+
+        <button type="submit" class="btn btn--primary btn--full btn--lg" id="submit-report-btn">
+          신고 등록하기
+        </button>
+      </form>
+    </section>
+
+    <!-- ============ 화면 3: 신고 내역 ============ -->
+    <section id="screen-history" class="screen" data-screen="history" hidden>
+      <h1 class="screen-title">신고 내역</h1>
+      <p class="screen-subtitle">등록된 신고의 진행 상태를 확인할 수 있어요.</p>
+
+      <div class="segmented segmented--tabs" id="history-filter" role="tablist" aria-label="신고 상태 필터">
+        <button class="segmented__opt segmented__opt--btn is-active" type="button" data-filter="">전체</button>
+        <button class="segmented__opt segmented__opt--btn" type="button" data-filter="PENDING">대기</button>
+        <button class="segmented__opt segmented__opt--btn" type="button" data-filter="VERIFIED">검증됨</button>
+        <button class="segmented__opt segmented__opt--btn" type="button" data-filter="RESOLVED">해결됨</button>
+      </div>
+
+      <ul id="history-list" class="report-list">
+        <li class="empty-hint">불러오는 중이에요...</li>
+      </ul>
+    </section>
+
+    <!-- ============ 화면 4: 설정 ============ -->
+    <section id="screen-settings" class="screen" data-screen="settings" hidden>
+      <h1 class="screen-title">설정</h1>
+      <p class="screen-subtitle">알림 방식과 앱 정보를 관리해요.</p>
+
+      <section class="panel">
+        <h2 class="panel__title">알림 방식</h2>
+        <label class="switch-row" for="setting-vibration">
+          <span>
+            <strong>휴대폰 진동</strong>
+            <small>위험 접근 시 휴대폰이 진동해요.</small>
+          </span>
+          <input type="checkbox" id="setting-vibration" class="switch" checked>
+        </label>
+        <label class="switch-row" for="setting-voice">
+          <span>
+            <strong>음성 안내</strong>
+            <small>위험 종류와 거리를 음성으로 읽어줘요.</small>
+          </span>
+          <input type="checkbox" id="setting-voice" class="switch" checked>
+        </label>
+        <label class="switch-row" for="setting-bracelet-auto">
+          <span>
+            <strong>팔찌 자동 재연결</strong>
+            <small>앱을 열 때 이전 팔찌에 자동으로 연결해요.</small>
+          </span>
+          <input type="checkbox" id="setting-bracelet-auto" class="switch" checked>
+        </label>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel__title">감지 범위</h2>
+        <div class="range-row">
+          <label for="setting-radius">주변 위험 확인 반경</label>
+          <div class="range-row__control">
+            <input type="range" id="setting-radius" min="50" max="300" step="10" value="150">
+            <output id="setting-radius-value">150m</output>
+          </div>
+        </div>
+        <div class="range-row">
+          <label for="setting-alert-distance">알림 시작 거리</label>
+          <div class="range-row__control">
+            <input type="range" id="setting-alert-distance" min="10" max="60" step="5" value="25">
+            <output id="setting-alert-distance-value">25m</output>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel__title">앱 정보</h2>
+        <div class="info-row"><span>버전</span><strong>1.0.0</strong></div>
+        <div class="info-row"><span>서버 상태</span><strong id="settings-server-status">확인 중</strong></div>
+        <div class="info-row"><span>등록된 신고 수</span><strong id="settings-report-count">-</strong></div>
+        <button type="button" class="btn btn--outline btn--full" id="install-app-btn" hidden>홈 화면에 앱 추가하기</button>
+      </section>
+    </section>
+
+  </main>
+
+  <!-- ============ 하단 탭 내비게이션 ============ -->
+  <nav class="tab-bar" aria-label="주요 화면 전환">
+    <button class="tab-bar__item is-active" type="button" data-target="home">
+      <span class="tab-bar__icon" data-icon="home" aria-hidden="true"></span>
+      <span class="tab-bar__label">홈</span>
+    </button>
+    <button class="tab-bar__item" type="button" data-target="report">
+      <span class="tab-bar__icon" data-icon="pin" aria-hidden="true"></span>
+      <span class="tab-bar__label">신고하기</span>
+    </button>
+    <button class="tab-bar__item" type="button" data-target="history">
+      <span class="tab-bar__icon" data-icon="list" aria-hidden="true"></span>
+      <span class="tab-bar__label">내역</span>
+    </button>
+    <button class="tab-bar__item" type="button" data-target="settings">
+      <span class="tab-bar__icon" data-icon="gear" aria-hidden="true"></span>
+      <span class="tab-bar__label">설정</span>
+    </button>
+  </nav>
+</div>
+
+<script src="/js/icons.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>

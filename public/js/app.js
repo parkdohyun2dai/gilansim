@@ -1,0 +1,841 @@
+'use strict';
+
+/**
+ * 길안심 - 클라이언트 앱 로직
+ * 순수 Vanilla JS. 빌드 과정 없이 그대로 브라우저에서 동작합니다.
+ */
+
+(() => {
+  // ===========================================================================
+  // 공통 상수 / 헬퍼
+  // ===========================================================================
+
+  const TYPE_META = {
+    TACTILE_BLOCK_DAMAGE: { label: '점자블록 파손', icon: 'grid' },
+    CONSTRUCTION: { label: '공사 현장', icon: 'cone' },
+    OBSTACLE: { label: '통행 장애물', icon: 'box' },
+    ROAD_DAMAGE: { label: '보도 파손', icon: 'crack' },
+    OTHER: { label: '기타 위험', icon: 'alert-triangle' }
+  };
+
+  const HERO_ICON_BY_MODE = {
+    idle: 'compass',
+    active: 'compass',
+    warning: 'alert-triangle',
+    degraded: 'signal-off'
+  };
+
+  const STATUS_META = {
+    PENDING: { label: '대기', badge: 'badge--neutral' },
+    VERIFIED: { label: '검증됨', badge: 'badge--success' },
+    RESOLVED: { label: '해결됨', badge: 'badge--neutral' }
+  };
+
+  const SETTINGS_KEY = 'gilansim:settings';
+  const DEFAULT_SETTINGS = {
+    vibration: true,
+    voice: true,
+    braceletAuto: true,
+    radius: 150,
+    alertDistance: 25
+  };
+
+  const RING_CIRCUMFERENCE = 264;
+  const NEARBY_POLL_INTERVAL_MS = 12000;
+  const HEALTH_POLL_INTERVAL_MS = 15000;
+  const ALERT_COOLDOWN_MS = 20000;
+
+  const $ = (id) => document.getElementById(id);
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return { ...DEFAULT_SETTINGS };
+      const parsed = JSON.parse(raw);
+      return { ...DEFAULT_SETTINGS, ...parsed };
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function saveSettings(settings) {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      /* localStorage 를 사용할 수 없어도 앱은 계속 동작해야 함 */
+    }
+  }
+
+  async function apiRequest(path, options = {}) {
+    const response = await fetch(path, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options
+    });
+    let body = null;
+    const text = await response.text();
+    if (text) {
+      try { body = JSON.parse(text); } catch { body = null; }
+    }
+    if (!response.ok) {
+      const message = (body && body.error) || `요청이 실패했어요. (${response.status})`;
+      const error = new Error(message);
+      error.status = response.status;
+      throw error;
+    }
+    return body;
+  }
+
+  function formatDistance(meters) {
+    if (meters == null || Number.isNaN(meters)) return '-';
+    if (meters < 1000) return `${Math.round(meters)}m`;
+    return `${(meters / 1000).toFixed(1)}km`;
+  }
+
+  function formatRelativeTime(isoString) {
+    const diffMs = Date.now() - new Date(isoString).getTime();
+    const minutes = Math.floor(diffMs / 60000);
+    if (minutes < 1) return '방금 전';
+    if (minutes < 60) return `${minutes}분 전`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}시간 전`;
+    const days = Math.floor(hours / 24);
+    return `${days}일 전`;
+  }
+
+  function escapeHtml(text) {
+    return String(text || '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+  }
+
+  // ===========================================================================
+  // 토스트 알림
+  // ===========================================================================
+
+  const Toast = {
+    region: null,
+    init() { this.region = $('toast-region'); },
+    show(message, variant = 'default', duration = 3200) {
+      if (!this.region) return;
+      const el = document.createElement('div');
+      el.className = `toast${variant !== 'default' ? ` toast--${variant}` : ''}`;
+      el.textContent = message;
+      this.region.appendChild(el);
+      window.setTimeout(() => el.remove(), duration);
+    }
+  };
+
+  // ===========================================================================
+  // 탭 내비게이션
+  // ===========================================================================
+
+  const Tabs = {
+    init() {
+      document.querySelectorAll('.tab-bar__item').forEach((btn) => {
+        btn.addEventListener('click', () => this.activate(btn.dataset.target));
+      });
+    },
+    activate(target) {
+      document.querySelectorAll('.tab-bar__item').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.target === target);
+      });
+      document.querySelectorAll('.screen').forEach((screen) => {
+        screen.hidden = screen.dataset.screen !== target;
+      });
+      if (target === 'history') History.refresh();
+      if (target === 'settings') Settings.refreshServerInfo();
+      window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+    }
+  };
+
+  // ===========================================================================
+  // 알림(진동/음성/팔찌)
+  // ===========================================================================
+
+  const Alerts = {
+    lastSpokenAt: 0,
+
+    vibrate(pattern) {
+      if (!AppState.settings.vibration) return;
+      if (navigator.vibrate) {
+        try { navigator.vibrate(pattern); } catch { /* 일부 기기 미지원 */ }
+      }
+      Bracelet.pulse();
+    },
+
+    speak(text) {
+      if (!AppState.settings.voice) return;
+      if (!('speechSynthesis' in window)) return;
+      const now = Date.now();
+      if (now - this.lastSpokenAt < 4000) return; // 너무 잦은 발화 방지
+      this.lastSpokenAt = now;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'ko-KR';
+        utter.rate = 1.02;
+        window.speechSynthesis.speak(utter);
+      } catch { /* 음성 합성 미지원 브라우저 대비 */ }
+    },
+
+    hazardWarning(hazard) {
+      const meta = TYPE_META[hazard.type] || TYPE_META.OTHER;
+      this.vibrate([220, 120, 220, 120, 220]);
+      this.speak(`${Math.round(hazard.distanceMeters)}미터 앞, ${meta.label} 위험 지점이에요. 주의하세요.`);
+      Toast.show(`${formatDistance(hazard.distanceMeters)} 앞 ${meta.label} 위험!`, 'warning', 4200);
+    }
+  };
+
+  // ===========================================================================
+  // 진동 팔찌 (Web Bluetooth) - 실제 하드웨어 연동 전 프로토타입 단계
+  // ===========================================================================
+
+  const Bracelet = {
+    device: null,
+    characteristic: null,
+
+    // 실제 팔찌 펌웨어가 정해지면 이 값들을 교체하면 됩니다.
+    SERVICE_UUID: 0xffe0,
+    CHARACTERISTIC_UUID: 0xffe1,
+
+    isSupported() {
+      return 'bluetooth' in navigator;
+    },
+
+    async connect() {
+      if (!this.isSupported()) {
+        Toast.show('이 브라우저에서는 팔찌 연결을 지원하지 않아요. Android Chrome을 사용해 보세요.', 'warning');
+        return;
+      }
+      try {
+        this.device = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [this.SERVICE_UUID] }],
+          optionalServices: [this.SERVICE_UUID]
+        });
+        const server = await this.device.gatt.connect();
+        const service = await server.getPrimaryService(this.SERVICE_UUID);
+        this.characteristic = await service.getCharacteristic(this.CHARACTERISTIC_UUID);
+        this.device.addEventListener('gattserverdisconnected', () => this.onDisconnected());
+        this.updateBadge(true);
+        Toast.show(`팔찌(${this.device.name || '기기'})에 연결됐어요.`, 'success');
+      } catch (error) {
+        if (error && error.name === 'NotFoundError') {
+          Toast.show('연결할 팔찌를 찾지 못했어요.', 'default');
+        } else {
+          Toast.show('팔찌 연결에 실패했어요. 휴대폰 진동/음성 알림은 계속 동작해요.', 'default');
+        }
+        this.updateBadge(false);
+      }
+    },
+
+    onDisconnected() {
+      this.characteristic = null;
+      this.updateBadge(false);
+      Toast.show('팔찌 연결이 끊어졌어요.', 'default');
+    },
+
+    async pulse() {
+      if (!this.characteristic) return;
+      try {
+        await this.characteristic.writeValue(new Uint8Array([0x01]));
+      } catch { /* 기기별 프로토콜 차이로 실패해도 앱 흐름에는 영향 없음 */ }
+    },
+
+    updateBadge(connected) {
+      const badge = $('bracelet-badge');
+      const btn = $('bracelet-btn');
+      if (!badge || !btn) return;
+      if (connected) {
+        badge.textContent = '연결됨';
+        badge.className = 'badge badge--success';
+        btn.textContent = '팔찌 연결 해제';
+      } else {
+        badge.textContent = '연결 안 됨';
+        badge.className = 'badge badge--neutral';
+        btn.textContent = '팔찌 연결하기';
+      }
+    },
+
+    init() {
+      const btn = $('bracelet-btn');
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        if (this.characteristic && this.device) {
+          this.device.gatt.disconnect();
+          this.updateBadge(false);
+        } else {
+          this.connect();
+        }
+      });
+    }
+  };
+
+  // ===========================================================================
+  // 전역 상태
+  // ===========================================================================
+
+  const AppState = {
+    settings: loadSettings(),
+    guardActive: false,
+    watchId: null,
+    position: null, // { latitude, longitude, accuracy }
+    nearestHazard: null,
+    ringAnimId: null,
+    ringOffset: RING_CIRCUMFERENCE,
+    lastAlertAt: 0,
+    nearbyTimer: null
+  };
+
+  // ===========================================================================
+  // 연결 상태 표시 (헤더 상태 점)
+  // ===========================================================================
+
+  const ConnectionStatus = {
+    dot: null,
+    label: null,
+
+    init() {
+      this.dot = $('conn-dot');
+      this.label = $('conn-label');
+      this.poll();
+      window.setInterval(() => this.poll(), HEALTH_POLL_INTERVAL_MS);
+    },
+
+    async poll() {
+      try {
+        await apiRequest('/api/health');
+        this.setState('online', '서버 연결됨');
+      } catch {
+        this.setState('offline', '서버 연결 끊김');
+      }
+    },
+
+    setState(state, label) {
+      if (this.dot) this.dot.dataset.state = state;
+      if (this.label) this.label.textContent = label;
+    }
+  };
+
+  // ===========================================================================
+  // 홈 화면
+  // ===========================================================================
+
+  const Home = {
+    init() {
+      $('toggle-guard-btn').addEventListener('click', () => this.toggleGuard());
+      $('refresh-nearby-btn').addEventListener('click', () => this.pollNearby(true));
+      this.renderIdle();
+    },
+
+    toggleGuard() {
+      if (AppState.guardActive) this.stopGuard();
+      else this.startGuard();
+    },
+
+    startGuard() {
+      if (!('geolocation' in navigator)) {
+        Toast.show('이 기기에서는 위치 확인을 지원하지 않아요.', 'danger');
+        return;
+      }
+      AppState.guardActive = true;
+      this.setHeroMode('active', '안전 동행이 켜졌어요', '주변 위험을 실시간으로 확인하고 있어요.');
+      this.setToggleButton('pause', '안전 동행 끄기');
+      this.startRingAnimation();
+
+      AppState.watchId = navigator.geolocation.watchPosition(
+        (pos) => this.onPosition(pos),
+        (err) => this.onPositionError(err),
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      );
+
+      this.pollNearby();
+      AppState.nearbyTimer = window.setInterval(() => this.pollNearby(), NEARBY_POLL_INTERVAL_MS);
+      Toast.show('안전 동행을 시작했어요.', 'success');
+    },
+
+    stopGuard() {
+      AppState.guardActive = false;
+      if (AppState.watchId != null) {
+        navigator.geolocation.clearWatch(AppState.watchId);
+        AppState.watchId = null;
+      }
+      if (AppState.nearbyTimer) {
+        window.clearInterval(AppState.nearbyTimer);
+        AppState.nearbyTimer = null;
+      }
+      this.stopRingAnimation();
+      this.renderIdle();
+      this.setToggleButton('play', '안전 동행 시작하기');
+      Toast.show('안전 동행을 종료했어요.', 'default');
+    },
+
+    renderIdle() {
+      this.setHeroMode('idle', '안전 동행이 꺼져 있어요', '시작하면 위치를 확인해서 주변 위험을 자동으로 알려드려요.');
+      $('stat-accuracy').textContent = '-';
+      $('stat-nearest').textContent = '-';
+      $('nearby-summary').textContent = '안전 동행을 시작하면 표시돼요.';
+      $('nearby-list').innerHTML = '<li class="empty-hint">아직 확인된 위험이 없어요.</li>';
+      $('ring-fg').style.strokeDashoffset = String(RING_CIRCUMFERENCE);
+    },
+
+    setToggleButton(icon, label) {
+      const btn = $('toggle-guard-btn');
+      btn.innerHTML = `<span class="btn__icon">${window.Icons.svg(icon)}</span> <span>${label}</span>`;
+    },
+
+    setHeroMode(mode, title, desc) {
+      $('hero-card').dataset.mode = mode;
+      $('hero-title').textContent = title;
+      $('hero-desc').textContent = desc;
+      $('hero-icon').innerHTML = window.Icons.svg(HERO_ICON_BY_MODE[mode] || 'compass');
+    },
+
+    startRingAnimation() {
+      this.stopRingAnimation();
+      let offset = RING_CIRCUMFERENCE;
+      const ringEl = $('ring-fg');
+      AppState.ringAnimId = window.setInterval(() => {
+        offset -= 8;
+        if (offset <= 0) offset = RING_CIRCUMFERENCE;
+        ringEl.style.strokeDashoffset = String(offset);
+      }, 60);
+    },
+
+    stopRingAnimation() {
+      if (AppState.ringAnimId) {
+        window.clearInterval(AppState.ringAnimId);
+        AppState.ringAnimId = null;
+      }
+    },
+
+    onPosition(pos) {
+      const { latitude, longitude, accuracy } = pos.coords;
+      AppState.position = { latitude, longitude, accuracy };
+      $('stat-accuracy').textContent = accuracy ? `±${Math.round(accuracy)}m` : '-';
+      if (AppState.guardActive && $('hero-card').dataset.mode !== 'warning') {
+        this.setHeroMode('active', '안전 동행 작동 중', '주변 위험을 실시간으로 확인하고 있어요.');
+      }
+    },
+
+    onPositionError(error) {
+      console.error('[geolocation]', error);
+      this.setHeroMode('degraded', '위치를 확인할 수 없어요', '위치 권한을 확인하거나 GPS 신호가 좋은 곳으로 이동해 주세요.');
+      Toast.show('위치 정보를 가져오지 못했어요. 위치 권한을 확인해 주세요.', 'danger');
+    },
+
+    async pollNearby(manual = false) {
+      if (!AppState.position) {
+        if (manual) Toast.show('먼저 위치를 확인해 주세요.', 'default');
+        return;
+      }
+      try {
+        const { latitude, longitude } = AppState.position;
+        const radius = AppState.settings.radius;
+        const query = new URLSearchParams({ lat: latitude, lng: longitude, radius });
+        const data = await apiRequest(`/api/hazards/nearby?${query.toString()}`);
+        this.renderNearby(data.hazards || []);
+      } catch (error) {
+        console.error('[nearby]', error);
+        if (manual) Toast.show('주변 위험 정보를 불러오지 못했어요.', 'danger');
+      }
+    },
+
+    renderNearby(hazards) {
+      const listEl = $('nearby-list');
+      const summaryEl = $('nearby-summary');
+
+      if (!hazards.length) {
+        listEl.innerHTML = '<li class="empty-hint">주변에 확인된 위험이 없어요. 안심하고 이동하세요.</li>';
+        summaryEl.textContent = '주변 위험이 없어요.';
+        $('stat-nearest').textContent = '없음';
+        AppState.nearestHazard = null;
+        if (AppState.guardActive && $('hero-card').dataset.mode === 'warning') {
+          this.setHeroMode('active', '안전 동행 작동 중', '주변 위험을 실시간으로 확인하고 있어요.');
+        }
+        return;
+      }
+
+      summaryEl.textContent = `주변에 확인된 위험 ${hazards.length}건이 있어요.`;
+      listEl.innerHTML = hazards.map((hazard) => {
+        const meta = TYPE_META[hazard.type] || TYPE_META.OTHER;
+        return `
+          <li class="hazard-item">
+            <span class="hazard-item__level" data-level="${hazard.dangerLevel}">${window.Icons.svg(meta.icon)}</span>
+            <span class="hazard-item__body">
+              <strong>${escapeHtml(meta.label)}</strong>
+              <small>${escapeHtml(hazard.description || '')}</small>
+            </span>
+            <span class="hazard-item__distance">${formatDistance(hazard.distanceMeters)}</span>
+          </li>`;
+      }).join('');
+
+      const nearest = hazards[0];
+      AppState.nearestHazard = nearest;
+      $('stat-nearest').textContent = formatDistance(nearest.distanceMeters);
+
+      if (AppState.guardActive && nearest.distanceMeters <= AppState.settings.alertDistance) {
+        this.setHeroMode('warning', '위험 지점이 가까워요', `${formatDistance(nearest.distanceMeters)} 앞에 위험 지점이 있어요. 속도를 줄여 주세요.`);
+        const now = Date.now();
+        if (now - AppState.lastAlertAt > ALERT_COOLDOWN_MS) {
+          AppState.lastAlertAt = now;
+          Alerts.hazardWarning(nearest);
+        }
+      } else if (AppState.guardActive) {
+        this.setHeroMode('active', '안전 동행 작동 중', '주변 위험을 실시간으로 확인하고 있어요.');
+      }
+    }
+  };
+
+  // ===========================================================================
+  // 신고하기 화면
+  // ===========================================================================
+
+  const Report = {
+    photoDataUrl: null,
+    location: null, // { latitude, longitude, accuracy }
+
+    init() {
+      $('camera-btn').addEventListener('click', () => $('camera-input').click());
+      $('gallery-btn').addEventListener('click', () => $('gallery-input').click());
+      $('camera-input').addEventListener('change', (e) => this.handleFile(e.target.files[0]));
+      $('gallery-input').addEventListener('change', (e) => this.handleFile(e.target.files[0]));
+      $('photo-remove-btn').addEventListener('click', () => this.clearPhoto());
+      $('locate-btn').addEventListener('click', () => this.locate());
+      $('report-form').addEventListener('submit', (e) => this.submit(e));
+    },
+
+    async handleFile(file) {
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        Toast.show('이미지 파일만 등록할 수 있어요.', 'danger');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        Toast.show('파일 용량이 너무 커요. 다른 사진을 선택해 주세요.', 'danger');
+        return;
+      }
+      $('photo-hint').textContent = '사진을 처리하는 중이에요...';
+      try {
+        const dataUrl = await this.compressImage(file, 1280, 0.72);
+        this.photoDataUrl = dataUrl;
+        this.showPhotoPreview(dataUrl);
+        $('photo-hint').textContent = 'JPG · PNG · WEBP, 최대 8MB (자동으로 용량이 줄어들어요)';
+      } catch (error) {
+        console.error('[photo compress]', error);
+        Toast.show('사진을 처리하지 못했어요. 다시 시도해 주세요.', 'danger');
+        $('photo-hint').textContent = 'JPG · PNG · WEBP, 최대 8MB (자동으로 용량이 줄어들어요)';
+      } finally {
+        $('camera-input').value = '';
+        $('gallery-input').value = '';
+      }
+    },
+
+    compressImage(file, maxDimension, quality) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(reader.error);
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('이미지를 불러오지 못했어요.'));
+          img.onload = () => {
+            let { width, height } = img;
+            if (width > maxDimension || height > maxDimension) {
+              const scale = maxDimension / Math.max(width, height);
+              width = Math.round(width * scale);
+              height = Math.round(height * scale);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    },
+
+    showPhotoPreview(dataUrl) {
+      $('photo-preview').src = dataUrl;
+      $('photo-preview').hidden = false;
+      $('photo-placeholder').hidden = true;
+      $('photo-remove-btn').hidden = false;
+    },
+
+    clearPhoto() {
+      this.photoDataUrl = null;
+      $('photo-preview').hidden = true;
+      $('photo-preview').removeAttribute('src');
+      $('photo-placeholder').hidden = false;
+      $('photo-remove-btn').hidden = true;
+    },
+
+    locate() {
+      if (!('geolocation' in navigator)) {
+        Toast.show('이 기기에서는 위치 확인을 지원하지 않아요.', 'danger');
+        return;
+      }
+      const box = $('location-box');
+      box.dataset.state = 'idle';
+      $('location-title').textContent = '위치를 확인하는 중이에요...';
+      $('location-detail').textContent = '잠시만 기다려 주세요.';
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const { latitude, longitude, accuracy } = pos.coords;
+          this.location = { latitude, longitude, accuracy };
+          box.dataset.state = 'ok';
+          $('location-title').textContent = '현재 위치가 확인됐어요';
+          $('location-detail').textContent = `정확도 약 ±${Math.round(accuracy)}m · ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+        },
+        (error) => {
+          console.error('[locate]', error);
+          box.dataset.state = 'error';
+          $('location-title').textContent = '위치를 확인하지 못했어요';
+          $('location-detail').textContent = '위치 권한을 확인하고 다시 시도해 주세요.';
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
+      );
+    },
+
+    async submit(event) {
+      event.preventDefault();
+
+      if (!this.location) {
+        Toast.show('먼저 위치를 측정해 주세요.', 'danger');
+        return;
+      }
+
+      const type = document.querySelector('input[name="hazardType"]:checked')?.value;
+      const dangerLevel = document.querySelector('input[name="dangerLevel"]:checked')?.value;
+      const description = $('description-input').value.trim();
+
+      const submitBtn = $('submit-report-btn');
+      submitBtn.disabled = true;
+      submitBtn.textContent = '등록하는 중...';
+
+      try {
+        await apiRequest('/api/reports', {
+          method: 'POST',
+          body: JSON.stringify({
+            type,
+            dangerLevel: Number(dangerLevel),
+            description,
+            latitude: this.location.latitude,
+            longitude: this.location.longitude,
+            accuracyMeters: this.location.accuracy,
+            photo: this.photoDataUrl
+          })
+        });
+
+        Toast.show('신고가 등록됐어요. 검증 후 다른 이용자에게 안내돼요.', 'success');
+        this.resetForm();
+        Tabs.activate('history');
+      } catch (error) {
+        console.error('[submit report]', error);
+        Toast.show(error.message || '신고 등록에 실패했어요.', 'danger');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = '신고 등록하기';
+      }
+    },
+
+    resetForm() {
+      $('report-form').reset();
+      this.clearPhoto();
+      this.location = null;
+      const box = $('location-box');
+      box.dataset.state = 'idle';
+      $('location-title').textContent = '위치를 아직 확인하지 않았어요';
+      $('location-detail').textContent = '버튼을 눌러 현재 위치를 측정해 주세요.';
+    }
+  };
+
+  // ===========================================================================
+  // 신고 내역 화면
+  // ===========================================================================
+
+  const History = {
+    currentFilter: '',
+    reports: [],
+
+    init() {
+      document.querySelectorAll('#history-filter [data-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.currentFilter = btn.dataset.filter;
+          document.querySelectorAll('#history-filter [data-filter]').forEach((b) => {
+            b.classList.toggle('is-active', b === btn);
+          });
+          this.render();
+        });
+      });
+    },
+
+    async refresh() {
+      const listEl = $('history-list');
+      listEl.innerHTML = '<li class="empty-hint">불러오는 중이에요...</li>';
+      try {
+        const data = await apiRequest('/api/reports?includePhoto=false');
+        this.reports = data.reports || [];
+        this.render();
+      } catch (error) {
+        console.error('[history refresh]', error);
+        listEl.innerHTML = '<li class="empty-hint">신고 내역을 불러오지 못했어요.</li>';
+      }
+    },
+
+    render() {
+      const listEl = $('history-list');
+      const filtered = this.currentFilter
+        ? this.reports.filter((r) => r.status === this.currentFilter)
+        : this.reports;
+
+      if (!filtered.length) {
+        listEl.innerHTML = '<li class="empty-hint">해당하는 신고 내역이 없어요.</li>';
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((report) => this.renderCard(report)).join('');
+
+      listEl.querySelectorAll('[data-action="verify"]').forEach((btn) => {
+        btn.addEventListener('click', () => this.updateStatus(btn.dataset.id, 'verify'));
+      });
+      listEl.querySelectorAll('[data-action="resolve"]').forEach((btn) => {
+        btn.addEventListener('click', () => this.updateStatus(btn.dataset.id, 'resolve'));
+      });
+    },
+
+    renderCard(report) {
+      const meta = TYPE_META[report.type] || TYPE_META.OTHER;
+      const statusMeta = STATUS_META[report.status] || STATUS_META.PENDING;
+      const thumb = report.hasPhoto
+        ? `<div class="report-card__thumb-empty">${window.Icons.svg('camera')}</div>`
+        : `<div class="report-card__thumb-empty">${window.Icons.svg(meta.icon)}</div>`;
+
+      let actions = '';
+      if (report.status === 'PENDING') {
+        actions = `<button class="btn btn--outline btn--sm" type="button" data-action="verify" data-id="${report.id}">검증 처리</button>`;
+      } else if (report.status === 'VERIFIED') {
+        actions = `<button class="btn btn--outline btn--sm" type="button" data-action="resolve" data-id="${report.id}">해결 처리</button>`;
+      }
+
+      return `
+        <li class="report-card">
+          ${thumb}
+          <div>
+            <h3 class="report-card__title">${escapeHtml(meta.label)}</h3>
+            <p class="report-card__meta">${formatRelativeTime(report.createdAt)} · 위험도 ${report.dangerLevel}</p>
+            <p class="report-card__desc">${escapeHtml(report.description || '')}</p>
+            <div class="report-card__tags">
+              <span class="badge ${statusMeta.badge}">${statusMeta.label}</span>
+            </div>
+            ${actions ? `<div class="report-card__actions">${actions}</div>` : ''}
+          </div>
+        </li>`;
+    },
+
+    async updateStatus(id, action) {
+      try {
+        await apiRequest(`/api/reports/${id}/${action}`, { method: 'PATCH' });
+        Toast.show(action === 'verify' ? '신고를 검증 처리했어요.' : '위험 지점을 해결 처리했어요.', 'success');
+        this.refresh();
+      } catch (error) {
+        console.error('[history update]', error);
+        Toast.show(error.message || '처리하지 못했어요.', 'danger');
+      }
+    }
+  };
+
+  // ===========================================================================
+  // 설정 화면
+  // ===========================================================================
+
+  const Settings = {
+    deferredInstallPrompt: null,
+
+    init() {
+      const s = AppState.settings;
+      $('setting-vibration').checked = s.vibration;
+      $('setting-voice').checked = s.voice;
+      $('setting-bracelet-auto').checked = s.braceletAuto;
+      $('setting-radius').value = s.radius;
+      $('setting-radius-value').textContent = `${s.radius}m`;
+      $('setting-alert-distance').value = s.alertDistance;
+      $('setting-alert-distance-value').textContent = `${s.alertDistance}m`;
+
+      $('setting-vibration').addEventListener('change', (e) => this.update('vibration', e.target.checked));
+      $('setting-voice').addEventListener('change', (e) => this.update('voice', e.target.checked));
+      $('setting-bracelet-auto').addEventListener('change', (e) => this.update('braceletAuto', e.target.checked));
+      $('setting-radius').addEventListener('input', (e) => {
+        const value = Number(e.target.value);
+        $('setting-radius-value').textContent = `${value}m`;
+        this.update('radius', value);
+      });
+      $('setting-alert-distance').addEventListener('input', (e) => {
+        const value = Number(e.target.value);
+        $('setting-alert-distance-value').textContent = `${value}m`;
+        this.update('alertDistance', value);
+      });
+
+      window.addEventListener('beforeinstallprompt', (event) => {
+        event.preventDefault();
+        this.deferredInstallPrompt = event;
+        $('install-app-btn').hidden = false;
+      });
+      $('install-app-btn').addEventListener('click', () => this.promptInstall());
+
+      this.refreshServerInfo();
+    },
+
+    update(key, value) {
+      AppState.settings[key] = value;
+      saveSettings(AppState.settings);
+    },
+
+    async promptInstall() {
+      if (!this.deferredInstallPrompt) return;
+      this.deferredInstallPrompt.prompt();
+      await this.deferredInstallPrompt.userChoice;
+      this.deferredInstallPrompt = null;
+      $('install-app-btn').hidden = true;
+    },
+
+    async refreshServerInfo() {
+      try {
+        await apiRequest('/api/health');
+        $('settings-server-status').textContent = '정상';
+      } catch {
+        $('settings-server-status').textContent = '연결 안 됨';
+      }
+      try {
+        const stats = await apiRequest('/api/stats');
+        $('settings-report-count').textContent = `${stats.total}건`;
+      } catch {
+        $('settings-report-count').textContent = '-';
+      }
+    }
+  };
+
+  // ===========================================================================
+  // 부트스트랩
+  // ===========================================================================
+
+  document.addEventListener('DOMContentLoaded', () => {
+    Toast.init();
+    Tabs.init();
+    ConnectionStatus.init();
+    Home.init();
+    Report.init();
+    History.init();
+    Settings.init();
+    Bracelet.init();
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch((error) => {
+        console.warn('[service worker] 등록 실패', error);
+      });
+    }
+  });
+})();
