@@ -108,6 +108,24 @@
     }[ch]));
   }
 
+  // GeolocationPositionError.code: 1=PERMISSION_DENIED, 2=POSITION_UNAVAILABLE, 3=TIMEOUT
+  // 원인마다 사용자가 해야 할 행동이 다르기 때문에 메시지를 구분해서 안내한다.
+  function describeGeolocationError(error) {
+    if (!window.isSecureContext) {
+      return '위치 확인은 보안 연결(https)에서만 가능해요. 주소가 https로 시작하는지 확인해 주세요.';
+    }
+    switch (error && error.code) {
+      case 1:
+        return '위치 권한이 거부됐어요. 브라우저 설정에서 이 사이트의 위치 접근을 허용해 주세요.';
+      case 2:
+        return '현재 위치를 확인할 수 없어요. GPS 신호가 약한 곳(실내, 지하 등)이라면 밖으로 나가서 다시 시도해 주세요.';
+      case 3:
+        return '위치 확인이 너무 오래 걸려요. 신호가 좋은 곳에서 다시 시도해 주세요.';
+      default:
+        return '위치 정보를 가져오지 못했어요. 위치 권한과 GPS 상태를 확인해 주세요.';
+    }
+  }
+
   // icons.js 로딩이 네트워크 문제 등으로 실패해도 앱 전체가 멈추지 않도록 하는 안전 장치.
   // (아이콘이 하나 안 보이는 것보다, 카메라/신고 등 핵심 기능이 먹통이 되는 게 훨씬 큰 문제이기 때문)
   function iconSvg(name) {
@@ -432,8 +450,9 @@
 
     onPositionError(error) {
       console.error('[geolocation]', error);
-      this.setHeroMode('degraded', '위치를 확인할 수 없어요', '위치 권한을 확인하거나 GPS 신호가 좋은 곳으로 이동해 주세요.');
-      Toast.show('위치 정보를 가져오지 못했어요. 위치 권한을 확인해 주세요.', 'danger');
+      const message = describeGeolocationError(error);
+      this.setHeroMode('degraded', '위치를 확인할 수 없어요', message);
+      Toast.show(message, 'danger', 5000);
     },
 
     async pollNearby(manual = false) {
@@ -605,9 +624,10 @@
         },
         (error) => {
           console.error('[locate]', error);
+          const message = describeGeolocationError(error);
           box.dataset.state = 'error';
           $('location-title').textContent = '위치를 확인하지 못했어요';
-          $('location-detail').textContent = '위치 권한을 확인하고 다시 시도해 주세요.';
+          $('location-detail').textContent = message;
         },
         { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
       );
