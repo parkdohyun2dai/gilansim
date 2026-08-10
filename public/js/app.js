@@ -108,6 +108,19 @@
     }[ch]));
   }
 
+  // icons.js 로딩이 네트워크 문제 등으로 실패해도 앱 전체가 멈추지 않도록 하는 안전 장치.
+  // (아이콘이 하나 안 보이는 것보다, 카메라/신고 등 핵심 기능이 먹통이 되는 게 훨씬 큰 문제이기 때문)
+  function iconSvg(name) {
+    if (window.Icons && typeof window.Icons.svg === 'function') {
+      try {
+        return window.Icons.svg(name);
+      } catch {
+        /* 아이콘 렌더링 실패는 무시하고 빈 아이콘으로 대체 */
+      }
+    }
+    return '';
+  }
+
   // ===========================================================================
   // 토스트 알림
   // ===========================================================================
@@ -380,14 +393,14 @@
 
     setToggleButton(icon, label) {
       const btn = $('toggle-guard-btn');
-      btn.innerHTML = `<span class="btn__icon">${window.Icons.svg(icon)}</span> <span>${label}</span>`;
+      btn.innerHTML = `<span class="btn__icon">${iconSvg(icon)}</span> <span>${label}</span>`;
     },
 
     setHeroMode(mode, title, desc) {
       $('hero-card').dataset.mode = mode;
       $('hero-title').textContent = title;
       $('hero-desc').textContent = desc;
-      $('hero-icon').innerHTML = window.Icons.svg(HERO_ICON_BY_MODE[mode] || 'compass');
+      $('hero-icon').innerHTML = iconSvg(HERO_ICON_BY_MODE[mode] || 'compass');
     },
 
     startRingAnimation() {
@@ -460,7 +473,7 @@
         const meta = TYPE_META[hazard.type] || TYPE_META.OTHER;
         return `
           <li class="hazard-item">
-            <span class="hazard-item__level" data-level="${hazard.dangerLevel}">${window.Icons.svg(meta.icon)}</span>
+            <span class="hazard-item__level" data-level="${hazard.dangerLevel}">${iconSvg(meta.icon)}</span>
             <span class="hazard-item__body">
               <strong>${escapeHtml(meta.label)}</strong>
               <small>${escapeHtml(hazard.description || '')}</small>
@@ -711,8 +724,8 @@
       const meta = TYPE_META[report.type] || TYPE_META.OTHER;
       const statusMeta = STATUS_META[report.status] || STATUS_META.PENDING;
       const thumb = report.hasPhoto
-        ? `<div class="report-card__thumb-empty">${window.Icons.svg('camera')}</div>`
-        : `<div class="report-card__thumb-empty">${window.Icons.svg(meta.icon)}</div>`;
+        ? `<div class="report-card__thumb-empty">${iconSvg('camera')}</div>`
+        : `<div class="report-card__thumb-empty">${iconSvg(meta.icon)}</div>`;
 
       let actions = '';
       if (report.status === 'PENDING') {
@@ -822,15 +835,26 @@
   // 부트스트랩
   // ===========================================================================
 
+  // 각 화면 모듈을 독립적으로 초기화한다. 한 모듈에서 예상치 못한 오류가 나도
+  // (예: 아이콘 로딩 지연, 특정 브라우저 API 미지원 등) 다른 화면/기능은
+  // 영향을 받지 않고 계속 동작하도록 한다.
+  function safeInit(name, moduleRef) {
+    try {
+      moduleRef.init();
+    } catch (error) {
+      console.error(`[init:${name}] 초기화 중 오류`, error);
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
-    Toast.init();
-    Tabs.init();
-    ConnectionStatus.init();
-    Home.init();
-    Report.init();
-    History.init();
-    Settings.init();
-    Bracelet.init();
+    safeInit('Toast', Toast);
+    safeInit('Tabs', Tabs);
+    safeInit('ConnectionStatus', ConnectionStatus);
+    safeInit('Home', Home);
+    safeInit('Report', Report);
+    safeInit('History', History);
+    safeInit('Settings', Settings);
+    safeInit('Bracelet', Bracelet);
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch((error) => {

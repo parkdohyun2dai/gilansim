@@ -7,7 +7,7 @@
  *   (실시간 위험 정보이기 때문에 오래된 캐시를 보여주면 안전에 문제가 될 수 있음)
  */
 
-const CACHE_VERSION = 'gilansim-v1';
+const CACHE_VERSION = 'gilansim-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -55,19 +55,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 정적 파일/화면: 캐시 우선, 없으면 네트워크에서 받아와 캐시에 채워둠
+  // 정적 파일/화면: 네트워크 우선. 온라인 상태면 항상 최신 파일을 받아오고,
+  // 완전히 오프라인이거나 요청이 실패할 때만 캐시로 대체함.
+  // (캐시를 우선 사용하면, 서버가 재시작 중일 때 받은 느리거나 불완전한 응답이
+  //  캐시에 그대로 남아 서버가 정상화된 뒤에도 깨진 화면이 계속 보이는 문제가 있었음)
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_VERSION).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => caches.match('/index.html'));
-    })
+    fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          const clone = response.clone();
+          caches.open(CACHE_VERSION).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(request).then((cached) => cached || caches.match('/index.html')))
   );
 });
