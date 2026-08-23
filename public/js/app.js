@@ -290,6 +290,16 @@
       Toast.show(`팔찌 코드 "${value}"를 등록했어요.`, 'success');
     },
 
+    // 안전 동행을 끌 때 서버에 저장해둔 위치를 지운다. 위치를 지우지 않으면
+    // 팔찌가 유효 시간(수 분)이 지나기 전까지 계속 마지막 위치 기준으로
+    // 진동을 울려서, 사용자가 안전 동행을 껐는데도 팔찌만 계속 우는 문제가 있었다.
+    async clearLocation() {
+      if (!this.code) return;
+      try {
+        await apiRequest(`/api/bracelets/${encodeURIComponent(this.code)}/location`, { method: 'DELETE' });
+      } catch { /* 위치 삭제 실패해도 일정 시간 뒤 자연스럽게 오래된 위치로 처리됨 */ }
+    },
+
     // 안전 동행 중 확인된 최신 위치를 서버에 올려서, 팔찌가 이 위치 기준으로
     // 위험 여부를 물어볼 수 있게 한다.
     async pushLocation(position) {
@@ -307,6 +317,16 @@
           })
         });
       } catch { /* 위치 전송 실패는 조용히 무시하고 다음 주기에 다시 시도 */ }
+    },
+
+    // 안전 동행을 끌 때 서버에 남은 위치를 지운다. 지우지 않으면 서버가
+    // 한동안(최대 몇 분) 예전 위치를 유효하다고 보고 팔찌에게 계속 위험
+    // 여부를 답해줘서, 안전 동행을 꺼도 팔찌가 계속 진동하는 문제가 있었다.
+    async clearLocation() {
+      if (!this.code) return;
+      try {
+        await apiRequest(`/api/bracelets/${encodeURIComponent(this.code)}/location`, { method: 'DELETE' });
+      } catch { /* 실패해도 앱 종료 흐름을 막지 않음 */ }
     },
 
     startConnectionPolling() {
@@ -474,6 +494,7 @@
         window.clearInterval(AppState.braceletKeepAliveTimer);
         AppState.braceletKeepAliveTimer = null;
       }
+      Bracelet.clearLocation();
       this.stopRingAnimation();
       this.renderIdle();
       this.setToggleButton('play', '안전 동행 시작하기');

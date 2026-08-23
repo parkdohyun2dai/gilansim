@@ -466,6 +466,54 @@ apiRouter.post('/bracelets/:code/location', (req, res) => {
   }
 });
 
+// 앱이 호출: 안전 동행을 끌 때, 서버에 남아있는 이 팔찌의 위치 정보를 지운다.
+// 위치를 지우지 않으면 서버가 "5분 이내 위치라 아직 유효함"으로 보고 계속
+// 위험 여부를 답해줘서, 안전 동행을 꺼도 팔찌가 계속 진동하는 문제가 있었다.
+apiRouter.delete('/bracelets/:code/location', (req, res) => {
+  try {
+    const code = validateBraceletCode(req.params.code);
+    const bracelets = readBracelets();
+    if (bracelets[code]) {
+      delete bracelets[code].latitude;
+      delete bracelets[code].longitude;
+      delete bracelets[code].accuracyMeters;
+      delete bracelets[code].locationUpdatedAt;
+      writeBracelets(bracelets);
+    }
+    res.json({ message: '위치 정보가 삭제되었습니다.', braceletCode: code });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('[DELETE /api/bracelets/:code/location] 처리 중 오류', error);
+    res.status(500).json({ error: '위치를 삭제하지 못했습니다.' });
+  }
+});
+
+// 앱이 호출: 안전 동행을 끌 때, 저장해둔 위치를 지워서 팔찌가 더 이상
+// 옛 위치 기준으로 진동하지 않게 한다. (위치가 남아있으면 유효 시간이
+// 지나기 전까지 팔찌가 계속 마지막 위치 기준으로 알림을 받는다.)
+apiRouter.delete('/bracelets/:code/location', (req, res) => {
+  try {
+    const code = validateBraceletCode(req.params.code);
+    const bracelets = readBracelets();
+    if (bracelets[code]) {
+      delete bracelets[code].latitude;
+      delete bracelets[code].longitude;
+      delete bracelets[code].accuracyMeters;
+      delete bracelets[code].locationUpdatedAt;
+      writeBracelets(bracelets);
+    }
+    res.json({ message: '위치를 삭제했습니다.', braceletCode: code });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('[DELETE /api/bracelets/:code/location] 처리 중 오류', error);
+    res.status(500).json({ error: '위치를 삭제하지 못했습니다.' });
+  }
+});
+
 // 팔찌(ESP32)가 호출: 저장된 최신 위치를 기준으로 주변 위험을 확인한다.
 // 팔찌는 자신의 위치를 모르기 때문에, 앱이 미리 보내둔 위치를 서버가 대신 사용한다.
 apiRouter.get('/bracelets/:code/status', (req, res) => {
