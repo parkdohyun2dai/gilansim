@@ -789,13 +789,22 @@
       listEl.innerHTML = filtered.map((report) => this.renderCard(report)).join('');
 
       listEl.querySelectorAll('[data-action="verify"]').forEach((btn) => {
-        btn.addEventListener('click', () => this.updateStatus(btn.dataset.id, 'verify'));
+        btn.addEventListener('click', (e) => { e.stopPropagation(); this.updateStatus(btn.dataset.id, 'verify'); });
       });
       listEl.querySelectorAll('[data-action="resolve"]').forEach((btn) => {
-        btn.addEventListener('click', () => this.updateStatus(btn.dataset.id, 'resolve'));
+        btn.addEventListener('click', (e) => { e.stopPropagation(); this.updateStatus(btn.dataset.id, 'resolve'); });
       });
       listEl.querySelectorAll('[data-action="delete"]').forEach((btn) => {
-        btn.addEventListener('click', () => this.deleteReport(btn.dataset.id));
+        btn.addEventListener('click', (e) => { e.stopPropagation(); this.deleteReport(btn.dataset.id); });
+      });
+      listEl.querySelectorAll('[data-open-detail]').forEach((card) => {
+        card.addEventListener('click', () => ReportDetail.open(card.dataset.id));
+        card.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            ReportDetail.open(card.dataset.id);
+          }
+        });
       });
     },
 
@@ -852,7 +861,7 @@
       }
 
       return `
-        <li class="report-card">
+        <li class="report-card" data-id="${report.id}" data-open-detail="true" tabindex="0" role="button" aria-label="${escapeHtml(meta.label)} 신고 상세 보기">
           ${thumb}
           <div>
             <h3 class="report-card__title">${escapeHtml(meta.label)}</h3>
@@ -893,6 +902,100 @@
         console.error('[history delete]', error);
         Toast.show(error.message || '삭제하지 못했어요.', 'danger');
       }
+    }
+  };
+
+  // ===========================================================================
+  // 신고 상세 팝업
+  //
+  // 목록 카드에는 요약 정보만 보이므로, 카드를 누르면 좌표·훼손 유형(설명)·
+  // 사진·검증/해결 시각까지 전체 정보를 팝업으로 보여준다. 목록 API는 사진을
+  // 빼고 가져오므로(용량 절약), 상세 조회 시에는 사진이 포함된 단건 API를
+  // 다시 호출한다.
+  // ===========================================================================
+
+  const ReportDetail = {
+    overlay: null,
+
+    init() {
+      this.overlay = $('report-detail-overlay');
+      $('report-detail-close').addEventListener('click', () => this.close());
+      this.overlay.addEventListener('click', (e) => {
+        if (e.target === this.overlay) this.close();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !this.overlay.hidden) this.close();
+      });
+    },
+
+    async open(id) {
+      this.overlay.hidden = false;
+      $('report-detail-photo').hidden = true;
+      $('report-detail-type').textContent = '불러오는 중...';
+      ['danger', 'status', 'desc', 'location', 'created', 'verified', 'resolved'].forEach((key) => {
+        $(`report-detail-${key}`).textContent = '-';
+      });
+      $('report-detail-actions').innerHTML = '';
+
+      try {
+        const data = await apiRequest(`/api/reports/${id}`, { headers: Admin.authHeaders() });
+        this.render(data.report);
+      } catch (error) {
+        console.error('[report detail]', error);
+        Toast.show(error.message || '상세 정보를 불러오지 못했어요.', 'danger');
+        this.close();
+      }
+    },
+
+    render(report) {
+      const meta = TYPE_META[report.type] || TYPE_META.OTHER;
+      const statusMeta = STATUS_META[report.status] || STATUS_META.PENDING;
+      const dangerLabel = { 1: '낮음', 2: '보통', 3: '심각' }[report.dangerLevel] || report.dangerLevel;
+
+      $('report-detail-title').textContent = meta.label;
+      $('report-detail-type').textContent = meta.label; // 훼손/위험 유형
+      $('report-detail-danger').textContent = `${dangerLabel} (${report.dangerLevel})`;
+      $('report-detail-status').textContent = statusMeta.label;
+      $('report-detail-desc').textContent = report.description || '설명 없음';
+      $('report-detail-location').textContent = `${report.latitude.toFixed(6)}, ${report.longitude.toFixed(6)}` +
+        (report.accuracyMeters != null ? ` (정확도 ±${Math.round(report.accuracyMeters)}m)` : '');
+      $('report-detail-created').textContent = new Date(report.createdAt).toLocaleString('ko-KR');
+      $('report-detail-verified').textContent = report.verifiedAt ? new Date(report.verifiedAt).toLocaleString('ko-KR') : '검증되지 않음';
+      $('report-detail-resolved').textContent = report.resolvedAt ? new Date(report.resolvedAt).toLocaleString('ko-KR') : '해결되지 않음';
+
+      const photoEl = $('report-detail-photo');
+      if (report.photo) {
+        photoEl.src = report.photo;
+        photoEl.hidden = false;
+      } else {
+        photoEl.hidden = true;
+        photoEl.removeAttribute('src');
+      }
+
+      const actionsEl = $('report-detail-actions');
+      actionsEl.innerHTML = '';
+      if (Admin.isEnabled()) {
+        if (report.status === 'PENDING') {
+          actionsEl.innerHTML += `<button class="btn btn--primary btn--sm" type="button" data-action="verify" data-id="${report.id}">검증 처리</button>`;
+        } else if (report.status === 'VERIFIED') {
+          actionsEl.innerHTML += `<button class="btn btn--primary btn--sm" type="button" data-action="resolve" data-id="${report.id}">해결 처리</button>`;
+        }
+        actionsEl.innerHTML += `<button class="btn btn--outline btn--sm btn--danger-text" type="button" data-action="delete" data-id="${report.id}">삭제</button>`;
+
+        actionsEl.querySelectorAll('[data-action="verify"]').forEach((btn) => {
+          btn.addEventListener('click', async () => { await History.updateStatus(btn.dataset.id, 'verify'); this.close(); });
+        });
+        actionsEl.querySelectorAll('[data-action="resolve"]').forEach((btn) => {
+          btn.addEventListener('click', async () => { await History.updateStatus(btn.dataset.id, 'resolve'); this.close(); });
+        });
+        actionsEl.querySelectorAll('[data-action="delete"]').forEach((btn) => {
+          btn.addEventListener('click', async () => { await History.deleteReport(btn.dataset.id); this.close(); });
+        });
+      }
+    },
+
+    close() {
+      this.overlay.hidden = true;
     }
   };
 
@@ -1097,6 +1200,7 @@
     safeInit('Home', Home);
     safeInit('Report', Report);
     safeInit('History', History);
+    safeInit('ReportDetail', ReportDetail);
     safeInit('Admin', Admin);
     safeInit('Settings', Settings);
     safeInit('Bracelet', Bracelet);
