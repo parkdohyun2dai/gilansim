@@ -729,6 +729,17 @@ a:focus-visible {
 .tab-bar__icon .icon-svg { width: 1.35rem; height: 1.35rem; }
 .tab-bar__item.is-active { color: var(--color-primary); }
 
+/* [hidden] 속성은 보통 UA 스타일시트가 display:none 을 적용해 숨겨주지만,
+   위에서 .tab-bar__item 에 display:flex 를 지정해뒀기 때문에 그 규칙이
+   hidden 을 덮어써서 버튼이 계속 보이는 문제가 있었다. 명시적으로
+   display:none 을 지정해 확실히 숨긴다. */
+.tab-bar__item[hidden] { display: none; }
+
+/* 관리자 모드에서는 탭이 2개(관리/설정)만 남으므로 4열 그리드를 유지하면
+   오른쪽 절반이 빈 공간으로 남는다. 2열로 바꿔 화면이 온전히 관리자용으로
+   바뀐 것처럼 보이게 한다. */
+.tab-bar--admin { grid-template-columns: repeat(2, 1fr); }
+
 /* ---------- 토스트 알림 ---------- */
 
 .toast-region {

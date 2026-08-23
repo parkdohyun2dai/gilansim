@@ -975,6 +975,12 @@
       document.querySelectorAll('[data-tab-role="user"]').forEach((btn) => {
         btn.hidden = enabled;
       });
+      const tabBar = document.querySelector('.tab-bar');
+      if (tabBar) tabBar.classList.toggle('tab-bar--admin', enabled);
+
+      const brandTitle = $('brand-title');
+      if (brandTitle) brandTitle.textContent = enabled ? '길안심 관리자' : '길안심';
+
       const adminStats = $('admin-stats');
       if (adminStats) adminStats.hidden = !enabled;
 
