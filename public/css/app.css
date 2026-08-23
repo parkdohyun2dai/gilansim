@@ -278,6 +278,8 @@ a:focus-visible {
   border: 1.5px solid var(--color-border);
 }
 .btn--outline:active { background: #f2f5fc; }
+.btn--danger-text { color: var(--color-danger); border-color: #f6cec9; }
+.btn--danger-text:active { background: var(--color-danger-soft); }
 
 .btn--full { width: 100%; }
 .btn--lg { padding: 0.9rem 1.1rem; font-size: 1.02rem; border-radius: var(--radius-md); }
@@ -580,6 +582,24 @@ a:focus-visible {
   background: #fff;
   color: var(--color-ink);
 }
+
+/* ---------- 관리자 통계 (신고 내역 화면) ---------- */
+
+.admin-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+.admin-stat {
+  padding: 0.75rem 0.5rem;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  text-align: center;
+}
+.admin-stat strong { display: block; font-size: 1.15rem; font-weight: 800; color: var(--color-primary-dark); }
+.admin-stat span { display: block; margin-top: 0.15rem; font-size: 0.76rem; color: var(--color-muted); font-weight: 600; }
 
 /* ---------- 신고 내역 리스트 ---------- */
 

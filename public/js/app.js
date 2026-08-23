@@ -166,12 +166,15 @@
   // ===========================================================================
 
   const Tabs = {
+    currentTarget: 'home',
+
     init() {
       document.querySelectorAll('.tab-bar__item').forEach((btn) => {
         btn.addEventListener('click', () => this.activate(btn.dataset.target));
       });
     },
     activate(target) {
+      this.currentTarget = target;
       document.querySelectorAll('.tab-bar__item').forEach((btn) => {
         btn.classList.toggle('is-active', btn.dataset.target === target);
       });
@@ -791,6 +794,9 @@
       listEl.querySelectorAll('[data-action="resolve"]').forEach((btn) => {
         btn.addEventListener('click', () => this.updateStatus(btn.dataset.id, 'resolve'));
       });
+      listEl.querySelectorAll('[data-action="delete"]').forEach((btn) => {
+        btn.addEventListener('click', () => this.deleteReport(btn.dataset.id));
+      });
     },
 
     async refresh() {
@@ -799,11 +805,26 @@
       try {
         const data = await apiRequest('/api/reports?includePhoto=false');
         this.reports = data.reports || [];
+        this.renderStats();
         this.render();
       } catch (error) {
         console.error('[history refresh]', error);
         listEl.innerHTML = '<li class="empty-hint">신고 내역을 불러오지 못했어요.</li>';
       }
+    },
+
+    renderStats() {
+      if (!Admin.isEnabled()) return;
+      const summary = { total: this.reports.length, pending: 0, verified: 0, resolved: 0 };
+      for (const report of this.reports) {
+        if (report.status === 'PENDING') summary.pending += 1;
+        else if (report.status === 'VERIFIED') summary.verified += 1;
+        else if (report.status === 'RESOLVED') summary.resolved += 1;
+      }
+      $('admin-stat-total').textContent = summary.total;
+      $('admin-stat-pending').textContent = summary.pending;
+      $('admin-stat-verified').textContent = summary.verified;
+      $('admin-stat-resolved').textContent = summary.resolved;
     },
 
     renderCard(report) {
@@ -820,10 +841,11 @@
       let actions = '';
       if (Admin.isEnabled()) {
         if (report.status === 'PENDING') {
-          actions = `<button class="btn btn--outline btn--sm" type="button" data-action="verify" data-id="${report.id}">검증 처리</button>`;
+          actions += `<button class="btn btn--outline btn--sm" type="button" data-action="verify" data-id="${report.id}">검증 처리</button>`;
         } else if (report.status === 'VERIFIED') {
-          actions = `<button class="btn btn--outline btn--sm" type="button" data-action="resolve" data-id="${report.id}">해결 처리</button>`;
+          actions += `<button class="btn btn--outline btn--sm" type="button" data-action="resolve" data-id="${report.id}">해결 처리</button>`;
         }
+        actions += `<button class="btn btn--outline btn--sm btn--danger-text" type="button" data-action="delete" data-id="${report.id}">삭제</button>`;
       }
 
       return `
@@ -852,6 +874,21 @@
       } catch (error) {
         console.error('[history update]', error);
         Toast.show(error.message || '처리하지 못했어요.', 'danger');
+      }
+    },
+
+    async deleteReport(id) {
+      if (!window.confirm('이 신고를 완전히 삭제할까요? 되돌릴 수 없어요.')) return;
+      try {
+        await apiRequest(`/api/reports/${id}`, {
+          method: 'DELETE',
+          headers: Admin.authHeaders()
+        });
+        Toast.show('신고를 삭제했어요.', 'success');
+        this.refresh();
+      } catch (error) {
+        console.error('[history delete]', error);
+        Toast.show(error.message || '삭제하지 못했어요.', 'danger');
       }
     }
   };
@@ -909,7 +946,7 @@
       input.value = '';
       this.renderStatus();
       Toast.show('관리자 모드를 켰어요.', 'success');
-      if (History.reports.length) History.render();
+      History.refresh();
     },
 
     logout() {
@@ -917,7 +954,8 @@
       this.saveToken(null);
       this.renderStatus();
       Toast.show('관리자 모드를 껐어요.', 'default');
-      if (History.reports.length) History.render();
+      Tabs.activate('home');
+      History.refresh();
     },
 
     renderStatus() {
@@ -930,6 +968,30 @@
       badge.className = enabled ? 'badge badge--success' : 'badge badge--neutral';
       loginRow.hidden = enabled;
       logoutBtn.hidden = !enabled;
+
+      // 관리자 모드에서는 시민용 화면(신고하기 등)을 감추고 관리자 화면(내역)만
+      // 다루게 한다. 서버 쪽도 관리자 토큰을 별도로 검증하지만, 화면 자체를
+      // 분리해두면 관리자 담당자가 실수로 시민 화면을 조작할 일이 줄어든다.
+      document.querySelectorAll('[data-tab-role="user"]').forEach((btn) => {
+        btn.hidden = enabled;
+      });
+      const adminStats = $('admin-stats');
+      if (adminStats) adminStats.hidden = !enabled;
+
+      const historyTitle = $('history-title');
+      const historySubtitle = $('history-subtitle');
+      if (historyTitle) historyTitle.textContent = enabled ? '관리자 - 신고 관리' : '신고 내역';
+      if (historySubtitle) {
+        historySubtitle.textContent = enabled
+          ? '신고를 검증/해결/삭제할 수 있어요.'
+          : '등록된 신고의 진행 상태를 확인할 수 있어요.';
+      }
+
+      // 관리자 모드를 켜는 순간, 시민용 화면(홈/신고하기)에 머물러 있으면
+      // 안 되므로 관리자 화면(내역)으로 강제 전환한다.
+      if (enabled && Tabs.currentTarget !== 'history' && Tabs.currentTarget !== 'settings') {
+        Tabs.activate('history');
+      }
     }
   };
 

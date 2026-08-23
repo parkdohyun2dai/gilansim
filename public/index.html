@@ -199,8 +199,15 @@
 
     <!-- ============ 화면 3: 신고 내역 ============ -->
     <section id="screen-history" class="screen" data-screen="history" hidden>
-      <h1 class="screen-title">신고 내역</h1>
-      <p class="screen-subtitle">등록된 신고의 진행 상태를 확인할 수 있어요.</p>
+      <h1 class="screen-title" id="history-title">신고 내역</h1>
+      <p class="screen-subtitle" id="history-subtitle">등록된 신고의 진행 상태를 확인할 수 있어요.</p>
+
+      <div class="admin-stats" id="admin-stats" hidden>
+        <div class="admin-stat"><strong id="admin-stat-total">0</strong><span>전체</span></div>
+        <div class="admin-stat"><strong id="admin-stat-pending">0</strong><span>대기</span></div>
+        <div class="admin-stat"><strong id="admin-stat-verified">0</strong><span>검증됨</span></div>
+        <div class="admin-stat"><strong id="admin-stat-resolved">0</strong><span>해결됨</span></div>
+      </div>
 
       <div class="segmented segmented--tabs" id="history-filter" role="tablist" aria-label="신고 상태 필터">
         <button class="segmented__opt segmented__opt--btn is-active" type="button" data-filter="">전체</button>
@@ -281,11 +288,11 @@
 
   <!-- ============ 하단 탭 내비게이션 ============ -->
   <nav class="tab-bar" aria-label="주요 화면 전환">
-    <button class="tab-bar__item is-active" type="button" data-target="home">
+    <button class="tab-bar__item is-active" type="button" data-target="home" data-tab-role="user">
       <span class="tab-bar__icon" data-icon="home" aria-hidden="true"></span>
       <span class="tab-bar__label">홈</span>
     </button>
-    <button class="tab-bar__item" type="button" data-target="report">
+    <button class="tab-bar__item" type="button" data-target="report" data-tab-role="user">
       <span class="tab-bar__icon" data-icon="pin" aria-hidden="true"></span>
       <span class="tab-bar__label">신고하기</span>
     </button>
