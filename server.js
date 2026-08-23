@@ -33,7 +33,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // 신고 검증/해결/삭제처럼 되돌리기 어려운 작업은 관리자만 할 수 있도록 막는다.
 // 배포 시 반드시 환경변수 ADMIN_TOKEN 을 설정해서 아래 기본값을 쓰지 않도록 해야 한다.
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'gilansim-admin-2026';
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '104486';
 if (!process.env.ADMIN_TOKEN) {
   console.warn('[warn] ADMIN_TOKEN 환경변수가 설정되지 않아 기본값을 사용합니다. 배포 환경에서는 반드시 설정하세요.');
 }
