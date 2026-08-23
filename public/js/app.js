@@ -375,7 +375,8 @@
     ringOffset: RING_CIRCUMFERENCE,
     lastAlertAt: 0,
     lastBraceletPushAt: 0,
-    nearbyTimer: null
+    nearbyTimer: null,
+    braceletKeepAliveTimer: null
   };
 
   // ===========================================================================
@@ -442,6 +443,17 @@
 
       this.pollNearby();
       AppState.nearbyTimer = window.setInterval(() => this.pollNearby(), NEARBY_POLL_INTERVAL_MS);
+
+      // GPS 위치가 실제로 바뀔 때만 팔찌로 전송하면, 실내에서 가만히 있을 때
+      // 위치가 오래돼서(stale) 팔찌가 "위치 없음"으로 오판할 수 있다.
+      // 그래서 위치 변화와 무관하게, 마지막으로 알고 있는 위치를 주기적으로
+      // 계속 다시 보내는 타이머를 별도로 둔다.
+      AppState.braceletKeepAliveTimer = window.setInterval(() => {
+        if (Bracelet.code && AppState.position) {
+          Bracelet.pushLocation(AppState.position);
+        }
+      }, BRACELET_LOCATION_PUSH_INTERVAL_MS);
+
       Toast.show('안전 동행을 시작했어요.', 'success');
     },
 
@@ -454,6 +466,10 @@
       if (AppState.nearbyTimer) {
         window.clearInterval(AppState.nearbyTimer);
         AppState.nearbyTimer = null;
+      }
+      if (AppState.braceletKeepAliveTimer) {
+        window.clearInterval(AppState.braceletKeepAliveTimer);
+        AppState.braceletKeepAliveTimer = null;
       }
       this.stopRingAnimation();
       this.renderIdle();
