@@ -42,7 +42,9 @@ if (!process.env.ADMIN_TOKEN) {
 // 이 시간 안에 팔찌가 상태를 확인해 갔으면 "연결됨"으로 본다.
 const BRACELET_ONLINE_WINDOW_MS = 20 * 1000;
 // 앱이 보낸 위치가 이보다 오래되면 오래된 위치로 보고 위험 계산에 사용하지 않는다.
-const BRACELET_LOCATION_STALE_MS = 60 * 1000;
+// [임시] 실내 테스트 중 GPS가 거의 안 움직여 60초 안에 재전송이 안 되는 경우가
+// 많아 오탐이 잦았다. 테스트가 끝나면 다시 60초 근처로 낮추는 것을 권장한다.
+const BRACELET_LOCATION_STALE_MS = 5 * 60 * 1000;
 
 const ALLOWED_TYPES = new Set([
   'TACTILE_BLOCK_DAMAGE',
