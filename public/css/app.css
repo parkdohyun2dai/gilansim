@@ -289,6 +289,7 @@ a:focus-visible {
   flex-direction: column;
   gap: 0.3rem;
   padding: 0.8rem 0.5rem;
+  white-space: nowrap;
 }
 .btn--stacked .btn__icon .icon-svg { width: 1.35rem; height: 1.35rem; }
 
@@ -357,6 +358,26 @@ a:focus-visible {
   padding: 0.1rem 0.5rem;
   margin-left: 0.3rem;
 }
+
+/* ---------- 텍스트 입력 (팔찌 코드, 관리자 토큰) ---------- */
+
+.text-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--color-border);
+  background: #fff;
+  color: var(--color-ink);
+  font-size: 0.92rem;
+}
+
+.bracelet-form {
+  display: flex;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+}
+.bracelet-form .btn { flex: none; }
 
 /* ---------- 뱃지 ---------- */
 

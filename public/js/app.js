@@ -35,10 +35,14 @@
   const DEFAULT_SETTINGS = {
     vibration: true,
     voice: true,
-    braceletAuto: true,
     radius: 150,
     alertDistance: 25
   };
+
+  const BRACELET_CODE_KEY = 'gilansim:braceletCode';
+  const ADMIN_TOKEN_KEY = 'gilansim:adminToken';
+  const BRACELET_LOCATION_PUSH_INTERVAL_MS = 5000;
+  const BRACELET_CONNECTION_POLL_INTERVAL_MS = 10000;
 
   const RING_CIRCUMFERENCE = 264;
   const NEARBY_POLL_INTERVAL_MS = 12000;
@@ -69,6 +73,7 @@
   async function apiRequest(path, options = {}) {
     const response = await fetch(path, {
       headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      credentials: 'same-origin',
       ...options
     });
     let body = null;
@@ -191,7 +196,6 @@
       if (navigator.vibrate) {
         try { navigator.vibrate(pattern); } catch { /* 일부 기기 미지원 */ }
       }
-      Bracelet.pulse();
     },
 
     speak(text) {
@@ -218,86 +222,139 @@
   };
 
   // ===========================================================================
-  // 진동 팔찌 (Web Bluetooth) - 실제 하드웨어 연동 전 프로토타입 단계
+  // 진동 팔찌 연동
+  //
+  // 팔찌(ESP32)는 앱과 직접 연결되지 않는다. 앱은 팔찌 코드를 등록해두고
+  // 안전 동행 중 위치를 서버에 계속 올려두면, 팔찌는 그 코드로 서버에
+  // "내 위치 기준 위험해?" 를 스스로 물어본다. 여기서는 (1) 코드 등록/해제,
+  // (2) 최근 위치를 서버로 올려주기, (3) 팔찌가 최근에 서버에 접속했는지
+  // (진짜 페어링은 아니지만 그와 비슷한 "연결됨" 표시)를 담당한다.
   // ===========================================================================
 
   const Bracelet = {
-    device: null,
-    characteristic: null,
+    code: null,
+    connectionTimer: null,
 
-    // 실제 팔찌 펌웨어가 정해지면 이 값들을 교체하면 됩니다.
-    SERVICE_UUID: 0xffe0,
-    CHARACTERISTIC_UUID: 0xffe1,
-
-    isSupported() {
-      return 'bluetooth' in navigator;
-    },
-
-    async connect() {
-      if (!this.isSupported()) {
-        Toast.show('이 브라우저에서는 팔찌 연결을 지원하지 않아요. Android Chrome을 사용해 보세요.', 'warning');
-        return;
-      }
+    loadCode() {
       try {
-        this.device = await navigator.bluetooth.requestDevice({
-          filters: [{ services: [this.SERVICE_UUID] }],
-          optionalServices: [this.SERVICE_UUID]
-        });
-        const server = await this.device.gatt.connect();
-        const service = await server.getPrimaryService(this.SERVICE_UUID);
-        this.characteristic = await service.getCharacteristic(this.CHARACTERISTIC_UUID);
-        this.device.addEventListener('gattserverdisconnected', () => this.onDisconnected());
-        this.updateBadge(true);
-        Toast.show(`팔찌(${this.device.name || '기기'})에 연결됐어요.`, 'success');
-      } catch (error) {
-        if (error && error.name === 'NotFoundError') {
-          Toast.show('연결할 팔찌를 찾지 못했어요.', 'default');
-        } else {
-          Toast.show('팔찌 연결에 실패했어요. 휴대폰 진동/음성 알림은 계속 동작해요.', 'default');
-        }
-        this.updateBadge(false);
+        return localStorage.getItem(BRACELET_CODE_KEY) || null;
+      } catch {
+        return null;
       }
     },
 
-    onDisconnected() {
-      this.characteristic = null;
-      this.updateBadge(false);
-      Toast.show('팔찌 연결이 끊어졌어요.', 'default');
-    },
-
-    async pulse() {
-      if (!this.characteristic) return;
+    saveCode(code) {
       try {
-        await this.characteristic.writeValue(new Uint8Array([0x01]));
-      } catch { /* 기기별 프로토콜 차이로 실패해도 앱 흐름에는 영향 없음 */ }
-    },
-
-    updateBadge(connected) {
-      const badge = $('bracelet-badge');
-      const btn = $('bracelet-btn');
-      if (!badge || !btn) return;
-      if (connected) {
-        badge.textContent = '연결됨';
-        badge.className = 'badge badge--success';
-        btn.textContent = '팔찌 연결 해제';
-      } else {
-        badge.textContent = '연결 안 됨';
-        badge.className = 'badge badge--neutral';
-        btn.textContent = '팔찌 연결하기';
-      }
+        if (code) localStorage.setItem(BRACELET_CODE_KEY, code);
+        else localStorage.removeItem(BRACELET_CODE_KEY);
+      } catch { /* localStorage 미지원 환경에서도 앱은 계속 동작해야 함 */ }
     },
 
     init() {
-      const btn = $('bracelet-btn');
-      if (!btn) return;
-      btn.addEventListener('click', () => {
-        if (this.characteristic && this.device) {
-          this.device.gatt.disconnect();
-          this.updateBadge(false);
-        } else {
-          this.connect();
-        }
-      });
+      this.code = this.loadCode();
+      const input = $('bracelet-code-input');
+      const btn = $('bracelet-register-btn');
+      if (input && this.code) input.value = this.code;
+      if (btn) btn.addEventListener('click', () => this.onRegisterClick());
+      this.renderStatus();
+      if (this.code) this.startConnectionPolling();
+    },
+
+    onRegisterClick() {
+      const input = $('bracelet-code-input');
+      if (!input) return;
+      const value = input.value.trim();
+
+      if (this.code && value === this.code) {
+        // 이미 등록된 코드를 다시 누르면 등록 해제로 처리한다.
+        this.code = null;
+        this.saveCode(null);
+        this.stopConnectionPolling();
+        this.renderStatus();
+        Toast.show('팔찌 등록을 해제했어요.', 'default');
+        return;
+      }
+
+      if (!/^[A-Za-z0-9_-]{1,40}$/.test(value)) {
+        Toast.show('팔찌 코드는 영문/숫자/-/_ 조합으로 입력해 주세요.', 'danger');
+        return;
+      }
+
+      this.code = value;
+      this.saveCode(value);
+      this.renderStatus();
+      this.startConnectionPolling();
+      Toast.show(`팔찌 코드 "${value}"를 등록했어요.`, 'success');
+    },
+
+    // 안전 동행 중 확인된 최신 위치를 서버에 올려서, 팔찌가 이 위치 기준으로
+    // 위험 여부를 물어볼 수 있게 한다.
+    async pushLocation(position) {
+      if (!this.code || !position) return;
+      try {
+        await apiRequest(`/api/bracelets/${encodeURIComponent(this.code)}/location`, {
+          method: 'POST',
+          body: JSON.stringify({
+            latitude: position.latitude,
+            longitude: position.longitude,
+            accuracyMeters: position.accuracy
+          })
+        });
+      } catch { /* 위치 전송 실패는 조용히 무시하고 다음 주기에 다시 시도 */ }
+    },
+
+    startConnectionPolling() {
+      this.stopConnectionPolling();
+      this.pollConnection();
+      this.connectionTimer = window.setInterval(() => this.pollConnection(), BRACELET_CONNECTION_POLL_INTERVAL_MS);
+    },
+
+    stopConnectionPolling() {
+      if (this.connectionTimer) {
+        window.clearInterval(this.connectionTimer);
+        this.connectionTimer = null;
+      }
+    },
+
+    async pollConnection() {
+      if (!this.code) return;
+      try {
+        const data = await apiRequest(`/api/bracelets/${encodeURIComponent(this.code)}/connection`);
+        this.renderStatus(data.connected);
+      } catch {
+        this.renderStatus(null); // 조회 실패는 "알 수 없음"으로 표시
+      }
+    },
+
+    renderStatus(connected) {
+      const badge = $('bracelet-badge');
+      const btn = $('bracelet-register-btn');
+      const hint = $('bracelet-status-hint');
+      if (!badge) return;
+
+      if (!this.code) {
+        badge.textContent = '등록 안 됨';
+        badge.className = 'badge badge--neutral';
+        if (btn) btn.textContent = '등록';
+        if (hint) hint.textContent = '등록된 팔찌가 없어요.';
+        return;
+      }
+
+      if (btn) btn.textContent = '등록 해제';
+
+      if (connected === true) {
+        badge.textContent = '연결됨';
+        badge.className = 'badge badge--success';
+        if (hint) hint.textContent = `팔찌 "${this.code}"가 서버에 정상 접속 중이에요.`;
+      } else if (connected === false) {
+        badge.textContent = '응답 없음';
+        badge.className = 'badge badge--danger';
+        if (hint) hint.textContent = `팔찌 "${this.code}"의 응답이 없어요. 핫스팟과 팔찌 전원을 확인해 주세요.`;
+      } else {
+        badge.textContent = '확인 중';
+        badge.className = 'badge badge--neutral';
+        if (hint) hint.textContent = `팔찌 "${this.code}" 등록됨. 연결 상태를 확인하고 있어요.`;
+      }
     }
   };
 
@@ -314,6 +371,7 @@
     ringAnimId: null,
     ringOffset: RING_CIRCUMFERENCE,
     lastAlertAt: 0,
+    lastBraceletPushAt: 0,
     nearbyTimer: null
   };
 
@@ -445,6 +503,14 @@
       $('stat-accuracy').textContent = accuracy ? `±${Math.round(accuracy)}m` : '-';
       if (AppState.guardActive && $('hero-card').dataset.mode !== 'warning') {
         this.setHeroMode('active', '안전 동행 작동 중', '주변 위험을 실시간으로 확인하고 있어요.');
+      }
+
+      // 등록된 팔찌가 있으면 최신 위치를 서버로 올려서, 팔찌가 그 위치 기준으로
+      // 위험 여부를 물어볼 수 있게 한다. 너무 자주 보내지 않도록 주기를 둔다.
+      const now = Date.now();
+      if (Bracelet.code && now - AppState.lastBraceletPushAt > BRACELET_LOCATION_PUSH_INTERVAL_MS) {
+        AppState.lastBraceletPushAt = now;
+        Bracelet.pushLocation(AppState.position);
       }
     },
 
@@ -706,19 +772,6 @@
       });
     },
 
-    async refresh() {
-      const listEl = $('history-list');
-      listEl.innerHTML = '<li class="empty-hint">불러오는 중이에요...</li>';
-      try {
-        const data = await apiRequest('/api/reports?includePhoto=false');
-        this.reports = data.reports || [];
-        this.render();
-      } catch (error) {
-        console.error('[history refresh]', error);
-        listEl.innerHTML = '<li class="empty-hint">신고 내역을 불러오지 못했어요.</li>';
-      }
-    },
-
     render() {
       const listEl = $('history-list');
       const filtered = this.currentFilter
@@ -740,6 +793,19 @@
       });
     },
 
+    async refresh() {
+      const listEl = $('history-list');
+      listEl.innerHTML = '<li class="empty-hint">불러오는 중이에요...</li>';
+      try {
+        const data = await apiRequest('/api/reports?includePhoto=false');
+        this.reports = data.reports || [];
+        this.render();
+      } catch (error) {
+        console.error('[history refresh]', error);
+        listEl.innerHTML = '<li class="empty-hint">신고 내역을 불러오지 못했어요.</li>';
+      }
+    },
+
     renderCard(report) {
       const meta = TYPE_META[report.type] || TYPE_META.OTHER;
       const statusMeta = STATUS_META[report.status] || STATUS_META.PENDING;
@@ -747,11 +813,17 @@
         ? `<div class="report-card__thumb-empty">${iconSvg('camera')}</div>`
         : `<div class="report-card__thumb-empty">${iconSvg(meta.icon)}</div>`;
 
+      // 검증/해결 처리는 신고자 본인이 아니라 관리자만 할 수 있어야 하므로,
+      // 관리자 모드가 켜져 있을 때만 버튼을 보여준다. (서버도 관리자 토큰을
+      // 별도로 검증하므로, 이 버튼을 숨기는 것만으로 보안이 완성되지는 않지만
+      // 일반 사용자 화면을 불필요하게 복잡하게 만들지 않기 위한 처리다.)
       let actions = '';
-      if (report.status === 'PENDING') {
-        actions = `<button class="btn btn--outline btn--sm" type="button" data-action="verify" data-id="${report.id}">검증 처리</button>`;
-      } else if (report.status === 'VERIFIED') {
-        actions = `<button class="btn btn--outline btn--sm" type="button" data-action="resolve" data-id="${report.id}">해결 처리</button>`;
+      if (Admin.isEnabled()) {
+        if (report.status === 'PENDING') {
+          actions = `<button class="btn btn--outline btn--sm" type="button" data-action="verify" data-id="${report.id}">검증 처리</button>`;
+        } else if (report.status === 'VERIFIED') {
+          actions = `<button class="btn btn--outline btn--sm" type="button" data-action="resolve" data-id="${report.id}">해결 처리</button>`;
+        }
       }
 
       return `
@@ -771,13 +843,93 @@
 
     async updateStatus(id, action) {
       try {
-        await apiRequest(`/api/reports/${id}/${action}`, { method: 'PATCH' });
+        await apiRequest(`/api/reports/${id}/${action}`, {
+          method: 'PATCH',
+          headers: Admin.authHeaders()
+        });
         Toast.show(action === 'verify' ? '신고를 검증 처리했어요.' : '위험 지점을 해결 처리했어요.', 'success');
         this.refresh();
       } catch (error) {
         console.error('[history update]', error);
         Toast.show(error.message || '처리하지 못했어요.', 'danger');
       }
+    }
+  };
+
+  // ===========================================================================
+  // 관리자 모드
+  //
+  // 신고 검증/해결/삭제처럼 되돌리기 어려운 작업은 관리자 토큰이 있어야만
+  // 가능하다. 이 토큰은 서버의 ADMIN_TOKEN 환경변수와 같은 값이어야 한다.
+  // 시연/운영 담당자만 이 모드를 켜서 사용하는 것을 전제로 한다.
+  // ===========================================================================
+
+  const Admin = {
+    token: null,
+
+    loadToken() {
+      try {
+        return localStorage.getItem(ADMIN_TOKEN_KEY) || null;
+      } catch {
+        return null;
+      }
+    },
+
+    saveToken(token) {
+      try {
+        if (token) localStorage.setItem(ADMIN_TOKEN_KEY, token);
+        else localStorage.removeItem(ADMIN_TOKEN_KEY);
+      } catch { /* localStorage 미지원 환경에서도 앱은 계속 동작해야 함 */ }
+    },
+
+    isEnabled() {
+      return Boolean(this.token);
+    },
+
+    authHeaders() {
+      return this.token ? { 'X-Admin-Token': this.token } : {};
+    },
+
+    init() {
+      this.token = this.loadToken();
+      $('admin-login-btn').addEventListener('click', () => this.login());
+      $('admin-logout-btn').addEventListener('click', () => this.logout());
+      this.renderStatus();
+    },
+
+    login() {
+      const input = $('admin-token-input');
+      const value = input.value.trim();
+      if (!value) {
+        Toast.show('관리자 토큰을 입력해 주세요.', 'danger');
+        return;
+      }
+      this.token = value;
+      this.saveToken(value);
+      input.value = '';
+      this.renderStatus();
+      Toast.show('관리자 모드를 켰어요.', 'success');
+      if (History.reports.length) History.render();
+    },
+
+    logout() {
+      this.token = null;
+      this.saveToken(null);
+      this.renderStatus();
+      Toast.show('관리자 모드를 껐어요.', 'default');
+      if (History.reports.length) History.render();
+    },
+
+    renderStatus() {
+      const badge = $('admin-badge');
+      const loginRow = $('admin-login-row');
+      const logoutBtn = $('admin-logout-btn');
+      const enabled = this.isEnabled();
+
+      badge.textContent = enabled ? '켜짐' : '꺼짐';
+      badge.className = enabled ? 'badge badge--success' : 'badge badge--neutral';
+      loginRow.hidden = enabled;
+      logoutBtn.hidden = !enabled;
     }
   };
 
@@ -792,7 +944,6 @@
       const s = AppState.settings;
       $('setting-vibration').checked = s.vibration;
       $('setting-voice').checked = s.voice;
-      $('setting-bracelet-auto').checked = s.braceletAuto;
       $('setting-radius').value = s.radius;
       $('setting-radius-value').textContent = `${s.radius}m`;
       $('setting-alert-distance').value = s.alertDistance;
@@ -800,7 +951,6 @@
 
       $('setting-vibration').addEventListener('change', (e) => this.update('vibration', e.target.checked));
       $('setting-voice').addEventListener('change', (e) => this.update('voice', e.target.checked));
-      $('setting-bracelet-auto').addEventListener('change', (e) => this.update('braceletAuto', e.target.checked));
       $('setting-radius').addEventListener('input', (e) => {
         const value = Number(e.target.value);
         $('setting-radius-value').textContent = `${value}m`;
@@ -873,6 +1023,7 @@
     safeInit('Home', Home);
     safeInit('Report', Report);
     safeInit('History', History);
+    safeInit('Admin', Admin);
     safeInit('Settings', Settings);
     safeInit('Bracelet', Bracelet);
 

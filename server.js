@@ -28,7 +28,21 @@ app.set('trust proxy', 1);
 const PORT = process.env.PORT || 8787;
 const DATA_DIR = path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'reports.json');
+const BRACELETS_FILE = path.join(DATA_DIR, 'bracelets.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// 신고 검증/해결/삭제처럼 되돌리기 어려운 작업은 관리자만 할 수 있도록 막는다.
+// 배포 시 반드시 환경변수 ADMIN_TOKEN 을 설정해서 아래 기본값을 쓰지 않도록 해야 한다.
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'gilansim-admin-2026';
+if (!process.env.ADMIN_TOKEN) {
+  console.warn('[warn] ADMIN_TOKEN 환경변수가 설정되지 않아 기본값을 사용합니다. 배포 환경에서는 반드시 설정하세요.');
+}
+
+// 팔찌가 서버에 다시 물어보는 주기(약 5초)보다 넉넉하게 잡은 "정상 응답" 판정 기준.
+// 이 시간 안에 팔찌가 상태를 확인해 갔으면 "연결됨"으로 본다.
+const BRACELET_ONLINE_WINDOW_MS = 20 * 1000;
+// 앱이 보낸 위치가 이보다 오래되면 오래된 위치로 보고 위험 계산에 사용하지 않는다.
+const BRACELET_LOCATION_STALE_MS = 60 * 1000;
 
 const ALLOWED_TYPES = new Set([
   'TACTILE_BLOCK_DAMAGE',
@@ -75,6 +89,40 @@ function writeReports(reports) {
 }
 
 // ---------------------------------------------------------------------------
+// 팔찌 저장소 (팔찌 코드별 최신 위치 + 마지막 접속 시각)
+// 파일 기반 JSON. 프로토타입 용도이며, 무료 배포 플랫폼은 재시작 시
+// 파일이 초기화될 수 있다.
+// ---------------------------------------------------------------------------
+
+function ensureBraceletsFile() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(BRACELETS_FILE)) {
+    fs.writeFileSync(BRACELETS_FILE, '{}\n', 'utf8');
+  }
+}
+
+function readBracelets() {
+  ensureBraceletsFile();
+  try {
+    const raw = fs.readFileSync(BRACELETS_FILE, 'utf8').trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (error) {
+    console.error('[data] bracelets.json 을 읽지 못했습니다. 빈 목록으로 시작합니다.', error.message);
+    return {};
+  }
+}
+
+function writeBracelets(bracelets) {
+  ensureBraceletsFile();
+  const json = JSON.stringify(bracelets, null, 2);
+  fs.writeFileSync(BRACELETS_FILE, `${json}\n`, 'utf8');
+}
+
+// ---------------------------------------------------------------------------
 // 유틸리티
 // ---------------------------------------------------------------------------
 
@@ -98,6 +146,40 @@ function toFiniteNumber(value, fieldName) {
 }
 
 class ValidationError extends Error {}
+
+// 검증/해결/삭제 등 되돌리기 어려운 API 앞에 붙이는 관리자 인증 미들웨어.
+// 헤더 `X-Admin-Token` 값이 서버에 설정된 관리자 토큰과 일치해야 통과한다.
+function requireAdmin(req, res, next) {
+  const provided = req.header('X-Admin-Token') || '';
+  if (provided !== ADMIN_TOKEN) {
+    return res.status(401).json({ error: '관리자 인증이 필요합니다.' });
+  }
+  next();
+}
+
+function findNearbyHazards(latitude, longitude, radius) {
+  const now = Date.now();
+  return readReports()
+    .filter((report) => report.status === 'VERIFIED')
+    .filter((report) => !report.expiresAt || new Date(report.expiresAt).getTime() > now)
+    .map((report) => {
+      const distanceMeters = haversineDistanceMeters(latitude, longitude, report.latitude, report.longitude);
+      return { ...serializeReport(report, { includePhoto: false }), distanceMeters: Math.round(distanceMeters * 10) / 10 };
+    })
+    .filter((hazard) => hazard.distanceMeters <= radius)
+    .sort((a, b) => a.distanceMeters - b.distanceMeters);
+}
+
+function validateBraceletCode(value) {
+  const code = String(value || '').trim();
+  if (!code) {
+    throw new ValidationError('braceletCode 가 필요합니다.');
+  }
+  if (code.length > 40 || !/^[A-Za-z0-9_-]+$/.test(code)) {
+    throw new ValidationError('braceletCode 는 영문/숫자/-/_ 로 40자 이하여야 합니다.');
+  }
+  return code;
+}
 
 function validateReportPayload(body) {
   if (!body || typeof body !== 'object') {
@@ -281,10 +363,10 @@ function updateReportStatus(req, res, nextStatus) {
   res.json({ message, report: serializeReport(report, { includePhoto: false }) });
 }
 
-apiRouter.patch('/reports/:id/verify', (req, res) => updateReportStatus(req, res, 'VERIFIED'));
-apiRouter.patch('/reports/:id/resolve', (req, res) => updateReportStatus(req, res, 'RESOLVED'));
+apiRouter.patch('/reports/:id/verify', requireAdmin, (req, res) => updateReportStatus(req, res, 'VERIFIED'));
+apiRouter.patch('/reports/:id/resolve', requireAdmin, (req, res) => updateReportStatus(req, res, 'RESOLVED'));
 
-apiRouter.delete('/reports/:id', (req, res) => {
+apiRouter.delete('/reports/:id', requireAdmin, (req, res) => {
   const reports = readReports();
   const index = reports.findIndex((item) => item.id === req.params.id);
   if (index === -1) {
@@ -305,16 +387,7 @@ apiRouter.get('/hazards/nearby', (req, res) => {
     if (longitude < -180 || longitude > 180) throw new ValidationError('lng 는 -180~180 범위여야 합니다.');
     if (radius < 1 || radius > 5000) throw new ValidationError('radius 는 1~5000 범위여야 합니다.');
 
-    const now = Date.now();
-    const hazards = readReports()
-      .filter((report) => report.status === 'VERIFIED')
-      .filter((report) => !report.expiresAt || new Date(report.expiresAt).getTime() > now)
-      .map((report) => {
-        const distanceMeters = haversineDistanceMeters(latitude, longitude, report.latitude, report.longitude);
-        return { ...serializeReport(report, { includePhoto: false }), distanceMeters: Math.round(distanceMeters * 10) / 10 };
-      })
-      .filter((hazard) => hazard.distanceMeters <= radius)
-      .sort((a, b) => a.distanceMeters - b.distanceMeters);
+    const hazards = findNearbyHazards(latitude, longitude, radius);
 
     res.json({
       location: { latitude, longitude },
@@ -328,6 +401,113 @@ apiRouter.get('/hazards/nearby', (req, res) => {
     }
     console.error('[GET /api/hazards/nearby] 처리 중 오류', error);
     res.status(500).json({ error: '주변 위험 정보를 불러오지 못했습니다.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 팔찌 연동 API
+//
+// 흐름: 휴대폰 앱이 팔찌 코드를 등록하고 실시간 위치를 이 서버에 계속 보내면,
+// 팔찌(ESP32)는 자신의 GPS 없이 이 서버에 "내 코드 기준으로 위험해?" 라고만
+// 물어본다. 팔찌와 앱은 서로 직접 연결되지 않고 항상 이 서버를 거친다.
+// ---------------------------------------------------------------------------
+
+// 앱이 호출: 팔찌 코드에 현재 위치를 저장한다. (약 5초 간격으로 반복 호출)
+apiRouter.post('/bracelets/:code/location', (req, res) => {
+  try {
+    const code = validateBraceletCode(req.params.code);
+    const latitude = toFiniteNumber(req.body.latitude, 'latitude');
+    const longitude = toFiniteNumber(req.body.longitude, 'longitude');
+    if (latitude < -90 || latitude > 90) throw new ValidationError('latitude 는 -90~90 범위여야 합니다.');
+    if (longitude < -180 || longitude > 180) throw new ValidationError('longitude 는 -180~180 범위여야 합니다.');
+
+    let accuracyMeters = null;
+    if (req.body.accuracyMeters !== undefined && req.body.accuracyMeters !== null && req.body.accuracyMeters !== '') {
+      accuracyMeters = toFiniteNumber(req.body.accuracyMeters, 'accuracyMeters');
+    }
+
+    const bracelets = readBracelets();
+    const existing = bracelets[code] || {};
+    bracelets[code] = {
+      ...existing,
+      latitude,
+      longitude,
+      accuracyMeters,
+      locationUpdatedAt: new Date().toISOString()
+    };
+    writeBracelets(bracelets);
+
+    res.json({ message: '위치가 저장되었습니다.', braceletCode: code });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('[POST /api/bracelets/:code/location] 처리 중 오류', error);
+    res.status(500).json({ error: '위치를 저장하지 못했습니다.' });
+  }
+});
+
+// 팔찌(ESP32)가 호출: 저장된 최신 위치를 기준으로 주변 위험을 확인한다.
+// 팔찌는 자신의 위치를 모르기 때문에, 앱이 미리 보내둔 위치를 서버가 대신 사용한다.
+apiRouter.get('/bracelets/:code/status', (req, res) => {
+  try {
+    const code = validateBraceletCode(req.params.code);
+    const radius = req.query.radius ? toFiniteNumber(req.query.radius, 'radius') : 150;
+    if (radius < 1 || radius > 5000) throw new ValidationError('radius 는 1~5000 범위여야 합니다.');
+
+    const bracelets = readBracelets();
+    const bracelet = bracelets[code];
+
+    // 팔찌가 상태를 확인해 갔다는 것을 "마지막 접속 시각"으로 기록해둔다.
+    // 앱은 이 값을 보고 "팔찌 연결됨/응답 없음"을 판단할 수 있다.
+    bracelet
+      ? (bracelet.lastSeenAt = new Date().toISOString())
+      : (bracelets[code] = { lastSeenAt: new Date().toISOString() });
+    writeBracelets(bracelets);
+
+    if (!bracelet || !bracelet.locationUpdatedAt) {
+      return res.json({ braceletCode: code, hasLocation: false, count: 0, hazards: [] });
+    }
+
+    const locationAgeMs = Date.now() - new Date(bracelet.locationUpdatedAt).getTime();
+    if (locationAgeMs > BRACELET_LOCATION_STALE_MS) {
+      return res.json({ braceletCode: code, hasLocation: false, locationStale: true, count: 0, hazards: [] });
+    }
+
+    const hazards = findNearbyHazards(bracelet.latitude, bracelet.longitude, radius);
+    res.json({ braceletCode: code, hasLocation: true, count: hazards.length, hazards });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('[GET /api/bracelets/:code/status] 처리 중 오류', error);
+    res.status(500).json({ error: '팔찌 상태를 확인하지 못했습니다.' });
+  }
+});
+
+// 앱이 호출: 팔찌가 최근에 서버에 접속했는지(=핫스팟에 연결되어 정상 동작 중인지) 확인한다.
+apiRouter.get('/bracelets/:code/connection', (req, res) => {
+  try {
+    const code = validateBraceletCode(req.params.code);
+    const bracelets = readBracelets();
+    const bracelet = bracelets[code];
+
+    if (!bracelet || !bracelet.lastSeenAt) {
+      return res.json({ braceletCode: code, connected: false, lastSeenAt: null });
+    }
+
+    const ageMs = Date.now() - new Date(bracelet.lastSeenAt).getTime();
+    res.json({
+      braceletCode: code,
+      connected: ageMs <= BRACELET_ONLINE_WINDOW_MS,
+      lastSeenAt: bracelet.lastSeenAt
+    });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error('[GET /api/bracelets/:code/connection] 처리 중 오류', error);
+    res.status(500).json({ error: '팔찌 연결 상태를 확인하지 못했습니다.' });
   }
 });
 
@@ -376,6 +556,7 @@ process.on('uncaughtException', (error) => {
 });
 
 ensureDataFile();
+ensureBraceletsFile();
 
 app.listen(PORT, () => {
   console.log('');

@@ -66,10 +66,14 @@
       <section class="panel" aria-labelledby="bracelet-heading">
         <div class="panel__head">
           <h2 id="bracelet-heading" class="panel__title">진동 팔찌 연동</h2>
-          <span id="bracelet-badge" class="badge badge--neutral">연결 안 됨</span>
+          <span id="bracelet-badge" class="badge badge--neutral">등록 안 됨</span>
         </div>
-        <p class="panel__desc">팔찌를 연결하면 위험 지점 접근 시 진동으로도 알려드려요. 연결하지 않아도 휴대폰 진동·음성으로 안내돼요.</p>
-        <button id="bracelet-btn" class="btn btn--outline btn--full" type="button">팔찌 연결하기</button>
+        <p class="panel__desc" id="bracelet-desc">팔찌 코드를 등록하면 위험 지점 접근 시 팔찌가 진동으로 알려드려요. 팔찌는 앱과 직접 연결되지 않고, 서버를 통해 이 휴대폰의 위치를 확인해요.</p>
+        <div class="bracelet-form">
+          <input type="text" id="bracelet-code-input" class="text-input" placeholder="팔찌 코드 입력 (예: BR001)" maxlength="40" autocomplete="off">
+          <button id="bracelet-register-btn" class="btn btn--outline" type="button">등록</button>
+        </div>
+        <p class="field-hint" id="bracelet-status-hint">등록된 팔찌가 없어요.</p>
       </section>
 
       <section class="panel" aria-labelledby="nearby-heading">
@@ -231,13 +235,6 @@
           </span>
           <input type="checkbox" id="setting-voice" class="switch" checked>
         </label>
-        <label class="switch-row" for="setting-bracelet-auto">
-          <span>
-            <strong>팔찌 자동 재연결</strong>
-            <small>앱을 열 때 이전 팔찌에 자동으로 연결해요.</small>
-          </span>
-          <input type="checkbox" id="setting-bracelet-auto" class="switch" checked>
-        </label>
       </section>
 
       <section class="panel">
@@ -264,6 +261,19 @@
         <div class="info-row"><span>서버 상태</span><strong id="settings-server-status">확인 중</strong></div>
         <div class="info-row"><span>등록된 신고 수</span><strong id="settings-report-count">-</strong></div>
         <button type="button" class="btn btn--outline btn--full" id="install-app-btn" hidden>홈 화면에 앱 추가하기</button>
+      </section>
+
+      <section class="panel" aria-labelledby="admin-heading">
+        <div class="panel__head">
+          <h2 id="admin-heading" class="panel__title">관리자 모드</h2>
+          <span id="admin-badge" class="badge badge--neutral">꺼짐</span>
+        </div>
+        <p class="panel__desc">신고 검증/해결 처리는 관리자 모드에서만 할 수 있어요. 시연/운영 담당자만 사용하세요.</p>
+        <div class="bracelet-form" id="admin-login-row">
+          <input type="password" id="admin-token-input" class="text-input" placeholder="관리자 토큰 입력" autocomplete="off">
+          <button id="admin-login-btn" class="btn btn--outline" type="button">켜기</button>
+        </div>
+        <button id="admin-logout-btn" class="btn btn--outline btn--full" type="button" hidden>관리자 모드 끄기</button>
       </section>
     </section>
 
