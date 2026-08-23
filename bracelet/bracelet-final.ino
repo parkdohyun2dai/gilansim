@@ -54,8 +54,12 @@ const char* BRACELET_CODE = "oryang104";
 // 서버에 위험 지점을 물어볼 반경(미터). 1~5000 사이 값.
 const int SEARCH_RADIUS_METERS = 150;
 
-// 서버에 물어보는 간격(밀리초). 5000 = 5초
-const unsigned long POLL_INTERVAL_MS = 5000;
+// 서버에 물어보는 간격(밀리초). 8000 = 8초
+// [주의] 앱도 5초마다 위치를 보내는데, 팔찌도 정확히 5초마다 물어보면
+// 두 타이머가 어긋나는 순간 "앱이 아직 위치를 보내지 않았습니다"가 잠깐
+// 뜰 수 있다. 팔찌 주기를 앱보다 넉넉하게 늘려서 항상 최근 위치가
+// 이미 도착해 있는 상태로 물어보게 한다.
+const unsigned long POLL_INTERVAL_MS = 8000;
 
 // 같은 위험 지점에 대해 다시 진동하기까지 기다리는 시간(밀리초). 15000 = 15초
 const unsigned long ALERT_COOLDOWN_MS = 15000;
@@ -93,11 +97,12 @@ void vibrate(int dangerLevel) {
   int repeatCount;
   int onMs;
 
+  // onMs 를 늘려서 한 번 울릴 때 더 오래(길게) 진동하게 했다.
   switch (dangerLevel) {
-    case 0:  repeatCount = 1; onMs = 120; break;
-    case 1:  repeatCount = 2; onMs = 150; break;
-    case 3:  repeatCount = 4; onMs = 400; break;
-    default: repeatCount = 3; onMs = 250; break;
+    case 0:  repeatCount = 1; onMs = 200; break;
+    case 1:  repeatCount = 2; onMs = 350; break;
+    case 3:  repeatCount = 4; onMs = 800; break;
+    default: repeatCount = 3; onMs = 550; break;
   }
 
   for (int i = 0; i < repeatCount; i++) {
@@ -105,7 +110,7 @@ void vibrate(int dangerLevel) {
     waitMs(onMs);
     digitalWrite(PIN_MOTOR, LOW);
     if (i < repeatCount - 1) {
-      waitMs(150);
+      waitMs(200);
     }
   }
 }
