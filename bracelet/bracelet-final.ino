@@ -190,15 +190,14 @@ bool fetchBraceletStatus(bool* outAlert, int* outDangerLevel) {
     return false;
   }
 
-  JsonDocument filter;
-  filter["hasLocation"] = true;
-  filter["alert"] = true;
-  filter["nearestDistanceMeters"] = true;
-  filter["nearestDangerLevel"] = true;
-
+  // http.getStream() 을 필터와 함께 바로 읽으면, 서버 응답이 청크(chunked)
+  // 전송 방식일 때 가끔 응답을 일부만 읽은 상태로 파싱이 끝나버려
+  // hasLocation 같은 필드가 실제로는 true인데 false로 잘못 읽히는 문제가
+  // 있었다. http.getString() 으로 전체 응답을 먼저 통째로 받은 뒤 파싱하면
+  // HTTPClient 가 청크를 내부적으로 다 풀어서 합쳐주기 때문에 훨씬 안정적이다.
+  String body = http.getString();
   JsonDocument doc;
-  DeserializationError error = deserializeJson(
-    doc, http.getStream(), DeserializationOption::Filter(filter));
+  DeserializationError error = deserializeJson(doc, body);
 
   http.end();
 
