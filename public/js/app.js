@@ -300,7 +300,10 @@
           body: JSON.stringify({
             latitude: position.latitude,
             longitude: position.longitude,
-            accuracyMeters: position.accuracy
+            accuracyMeters: position.accuracy,
+            // 팔찌가 진동할 기준 거리를 앱의 "알림 시작 거리" 설정과 항상
+            // 똑같이 맞추기 위해 매번 같이 보낸다.
+            alertDistanceMeters: AppState.settings.alertDistance
           })
         });
       } catch { /* 위치 전송 실패는 조용히 무시하고 다음 주기에 다시 시도 */ }

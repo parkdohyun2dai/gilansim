@@ -46,6 +46,9 @@ const BRACELET_ONLINE_WINDOW_MS = 20 * 1000;
 // 많아 오탐이 잦았다. 테스트가 끝나면 다시 60초 근처로 낮추는 것을 권장한다.
 const BRACELET_LOCATION_STALE_MS = 5 * 60 * 1000;
 
+// 앱이 alertDistanceMeters 를 안 보냈을 때 쓰는 기본값. 앱의 DEFAULT_SETTINGS.alertDistance 와 맞춘다.
+const DEFAULT_ALERT_DISTANCE_METERS = 25;
+
 const ALLOWED_TYPES = new Set([
   'TACTILE_BLOCK_DAMAGE',
   'CONSTRUCTION',
@@ -417,6 +420,9 @@ apiRouter.get('/hazards/nearby', (req, res) => {
 // ---------------------------------------------------------------------------
 
 // 앱이 호출: 팔찌 코드에 현재 위치를 저장한다. (약 5초 간격으로 반복 호출)
+// alertDistanceMeters 를 같이 보내면, 팔찌가 진동을 울릴 기준 거리도 앱의
+// "알림 시작 거리" 설정과 항상 같게 유지된다. (앱과 팔찌가 서로 다른 거리
+// 기준을 쓰면 앱은 안 울리는데 팔찌만 울리는 등 혼란스러운 상황이 생긴다.)
 apiRouter.post('/bracelets/:code/location', (req, res) => {
   try {
     const code = validateBraceletCode(req.params.code);
@@ -430,6 +436,14 @@ apiRouter.post('/bracelets/:code/location', (req, res) => {
       accuracyMeters = toFiniteNumber(req.body.accuracyMeters, 'accuracyMeters');
     }
 
+    let alertDistanceMeters = DEFAULT_ALERT_DISTANCE_METERS;
+    if (req.body.alertDistanceMeters !== undefined && req.body.alertDistanceMeters !== null && req.body.alertDistanceMeters !== '') {
+      alertDistanceMeters = toFiniteNumber(req.body.alertDistanceMeters, 'alertDistanceMeters');
+      if (alertDistanceMeters < 1 || alertDistanceMeters > 500) {
+        throw new ValidationError('alertDistanceMeters 는 1~500 범위여야 합니다.');
+      }
+    }
+
     const bracelets = readBracelets();
     const existing = bracelets[code] || {};
     bracelets[code] = {
@@ -437,11 +451,12 @@ apiRouter.post('/bracelets/:code/location', (req, res) => {
       latitude,
       longitude,
       accuracyMeters,
+      alertDistanceMeters,
       locationUpdatedAt: new Date().toISOString()
     };
     writeBracelets(bracelets);
 
-    res.json({ message: '위치가 저장되었습니다.', braceletCode: code });
+    res.json({ message: '위치가 저장되었습니다.', braceletCode: code, alertDistanceMeters });
   } catch (error) {
     if (error instanceof ValidationError) {
       return res.status(400).json({ error: error.message });
@@ -470,16 +485,33 @@ apiRouter.get('/bracelets/:code/status', (req, res) => {
     writeBracelets(bracelets);
 
     if (!bracelet || !bracelet.locationUpdatedAt) {
-      return res.json({ braceletCode: code, hasLocation: false, count: 0, hazards: [] });
+      return res.json({ braceletCode: code, hasLocation: false, count: 0, hazards: [], alert: false });
     }
 
     const locationAgeMs = Date.now() - new Date(bracelet.locationUpdatedAt).getTime();
     if (locationAgeMs > BRACELET_LOCATION_STALE_MS) {
-      return res.json({ braceletCode: code, hasLocation: false, locationStale: true, count: 0, hazards: [] });
+      return res.json({ braceletCode: code, hasLocation: false, locationStale: true, count: 0, hazards: [], alert: false });
     }
 
     const hazards = findNearbyHazards(bracelet.latitude, bracelet.longitude, radius);
-    res.json({ braceletCode: code, hasLocation: true, count: hazards.length, hazards });
+    const alertDistanceMeters = bracelet.alertDistanceMeters || DEFAULT_ALERT_DISTANCE_METERS;
+
+    // 팔찌가 직접 거리를 비교하지 않고, 서버가 "지금 진동해야 하는지"를 미리
+    // 판단해서 alert 값으로 내려준다. 이렇게 하면 앱의 "알림 시작 거리" 설정을
+    // 바꾸는 즉시(다음 위치 전송부터) 팔찌 동작도 항상 같은 기준을 따르게 된다.
+    const nearest = hazards[0];
+    const alert = Boolean(nearest && nearest.distanceMeters <= alertDistanceMeters);
+
+    res.json({
+      braceletCode: code,
+      hasLocation: true,
+      alertDistanceMeters,
+      count: hazards.length,
+      hazards,
+      alert,
+      nearestDistanceMeters: nearest ? nearest.distanceMeters : null,
+      nearestDangerLevel: nearest ? nearest.dangerLevel : null
+    });
   } catch (error) {
     if (error instanceof ValidationError) {
       return res.status(400).json({ error: error.message });
