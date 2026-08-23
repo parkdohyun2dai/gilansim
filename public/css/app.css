@@ -705,8 +705,10 @@ a:focus-visible {
   margin: 0 auto;
   height: calc(var(--tab-bar-height) + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* 그리드로 4열을 고정해두면, 탭 하나가 [hidden] 으로 빠졌을 때
+     남은 버튼들이 왼쪽부터 채워지고 오른쪽에 빈 칸이 남아 쏠려 보인다.
+     flex 로 바꾸면 보이는 버튼 수에 맞춰 항상 균등하게 채워진다. */
+  display: flex;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(14px);
   border-top: 1px solid var(--color-border);
@@ -714,6 +716,7 @@ a:focus-visible {
 @media (min-width: 560px) { .tab-bar { bottom: 24px; border-radius: 0 0 28px 28px; } }
 
 .tab-bar__item {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -735,10 +738,8 @@ a:focus-visible {
    display:none 을 지정해 확실히 숨긴다. */
 .tab-bar__item[hidden] { display: none; }
 
-/* 관리자 모드에서는 탭이 2개(관리/설정)만 남으므로 4열 그리드를 유지하면
-   오른쪽 절반이 빈 공간으로 남는다. 2열로 바꿔 화면이 온전히 관리자용으로
-   바뀐 것처럼 보이게 한다. */
-.tab-bar--admin { grid-template-columns: repeat(2, 1fr); }
+/* flex 레이아웃으로 바뀌면서 보이는 탭 수에 따라 자동으로 균등 분배되므로
+   .tab-bar--admin 전용 규칙은 더 이상 필요하지 않다. */
 
 /* ---------- 토스트 알림 ---------- */
 
