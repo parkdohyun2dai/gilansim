@@ -31,6 +31,12 @@
 html, body { margin: 0; padding: 0; }
 html { background: var(--color-bg); }
 
+/* 브라우저 기본 규칙은 [hidden] 요소를 display:none 으로 숨겨주지만,
+   이 파일 여러 곳에서 특정 태그에 display:flex/grid 를 지정해두면 그
+   규칙이 hidden 보다 우선 적용돼 요소가 계속 보이는 문제가 반복됐다.
+   !important 로 항상 확실히 숨겨지도록 고정한다. */
+[hidden] { display: none !important; }
+
 body {
   min-height: 100vh;
   background: var(--color-bg);
@@ -735,14 +741,7 @@ a:focus-visible {
 .tab-bar__icon .icon-svg { width: 1.35rem; height: 1.35rem; }
 .tab-bar__item.is-active { color: var(--color-primary); }
 
-/* [hidden] 속성은 보통 UA 스타일시트가 display:none 을 적용해 숨겨주지만,
-   위에서 .tab-bar__item 에 display:flex 를 지정해뒀기 때문에 그 규칙이
-   hidden 을 덮어써서 버튼이 계속 보이는 문제가 있었다. 명시적으로
-   display:none 을 지정해 확실히 숨긴다. */
-.tab-bar__item[hidden] { display: none; }
-
-/* flex 레이아웃으로 바뀌면서 보이는 탭 수에 따라 자동으로 균등 분배되므로
-   .tab-bar--admin 전용 규칙은 더 이상 필요하지 않다. */
+/* [hidden] 전역 규칙(파일 상단)이 이제 이 문제를 처리하므로 별도 규칙은 필요 없다. */
 
 /* ---------- 토스트 알림 ---------- */
 
@@ -787,6 +786,7 @@ a:focus-visible {
   align-items: flex-end;
   justify-content: center;
 }
+
 @media (min-width: 560px) {
   .modal-overlay { align-items: center; }
 }
