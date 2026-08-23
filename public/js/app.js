@@ -800,10 +800,13 @@
     },
 
     async refresh() {
+      if (!Admin.isEnabled()) return; // 내역 탭 자체가 관리자 전용이라, 꺼진 상태에서는 조회하지 않음
       const listEl = $('history-list');
       listEl.innerHTML = '<li class="empty-hint">불러오는 중이에요...</li>';
       try {
-        const data = await apiRequest('/api/reports?includePhoto=false');
+        const data = await apiRequest('/api/reports?includePhoto=false', {
+          headers: Admin.authHeaders()
+        });
         this.reports = data.reports || [];
         this.renderStats();
         this.render();
@@ -974,6 +977,9 @@
       // 분리해두면 관리자 담당자가 실수로 시민 화면을 조작할 일이 줄어든다.
       document.querySelectorAll('[data-tab-role="user"]').forEach((btn) => {
         btn.hidden = enabled;
+      });
+      document.querySelectorAll('[data-tab-role="admin"]').forEach((btn) => {
+        btn.hidden = !enabled;
       });
       const tabBar = document.querySelector('.tab-bar');
       if (tabBar) tabBar.classList.toggle('tab-bar--admin', enabled);

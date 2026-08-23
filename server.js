@@ -280,7 +280,9 @@ apiRouter.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'gilansim-hazard-alert', time: new Date().toISOString() });
 });
 
-apiRouter.get('/reports', (req, res) => {
+// 전체 신고 목록은 다른 사용자의 위치·사진이 담긴 민감한 데이터라서
+// 일반 시민이 아니라 관리자만 조회할 수 있도록 막는다.
+apiRouter.get('/reports', requireAdmin, (req, res) => {
   const statusFilter = String(req.query.status || '').trim().toUpperCase();
   let reports = readReports();
   if (statusFilter) {
@@ -294,7 +296,7 @@ apiRouter.get('/reports', (req, res) => {
   });
 });
 
-apiRouter.get('/reports/:id', (req, res) => {
+apiRouter.get('/reports/:id', requireAdmin, (req, res) => {
   const reports = readReports();
   const report = reports.find((item) => item.id === req.params.id);
   if (!report) {
